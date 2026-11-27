@@ -656,24 +656,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const toggleExercise = (exerciseId: string) => {
     const now = new Date().toISOString();
-    let updatedPlan: GymWorkoutPlan | null = null;
-    setWorkoutPlans(prev =>
-      prev.map(plan => {
-        if (plan.id === activeWorkoutPlan.id) {
-          updatedPlan = {
-            ...plan,
-            exercises: plan.exercises.map(ex =>
-              ex.id === exerciseId ? { ...ex, completed: !ex.completed } : ex
-            ),
-            createdAt: plan.createdAt || now,
-            updatedAt: now,
-          };
-          return updatedPlan;
-        }
-        return plan;
-      })
-    );
-    if (currentUser && updatedPlan) {
+    const targetPlan = workoutPlans.find(p => p.id === activeWorkoutPlan.id) || activeWorkoutPlan;
+    const updatedPlan: GymWorkoutPlan = {
+      ...targetPlan,
+      exercises: targetPlan.exercises.map(ex =>
+        ex.id === exerciseId ? { ...ex, completed: !ex.completed } : ex
+      ),
+      createdAt: targetPlan.createdAt || now,
+      updatedAt: now,
+    };
+    setWorkoutPlans(prev => {
+      const exists = prev.some(p => p.id === updatedPlan.id);
+      return exists ? prev.map(p => (p.id === updatedPlan.id ? updatedPlan : p)) : [updatedPlan, ...prev];
+    });
+    if (currentUser) {
       cloudUpsertWorkoutPlan(currentUser.uid, updatedPlan).catch(err => console.error(err));
     }
   };

@@ -246,7 +246,8 @@ service cloud.firestore {
     // User-Scoped Rules
     // ===============================================================
     match /users/{userId} {
-      allow read: if isOwner(userId) && isValidId(userId);
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
       allow create: if isOwner(userId) && isValidId(userId) && isValidUserProfile(request.resource.data, userId);
       allow update: if isOwner(userId) && isValidId(userId) && isValidUserProfile(request.resource.data, userId)
         && request.resource.data.uid == resource.data.uid
@@ -254,84 +255,96 @@ service cloud.firestore {
       allow delete: if isOwner(userId) && isValidId(userId);
 
       match /students/{studentId} {
-        allow read: if isOwner(userId) && isValidId(studentId);
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(studentId);
+        allow list: if isOwner(userId) && isValidId(userId);
         allow create: if isOwner(userId) && isValidId(studentId) && isValidStudent(request.resource.data, userId, studentId);
         allow update: if isOwner(userId) && isValidId(studentId) && isValidStudent(request.resource.data, userId, studentId) && immutableOwnerFields(request.resource.data);
         allow delete: if isOwner(userId) && isValidId(studentId);
       }
 
       match /attendance/{attendanceId} {
-        allow read: if isOwner(userId) && isValidId(attendanceId);
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(attendanceId);
+        allow list: if isOwner(userId) && isValidId(userId);
         allow create: if isOwner(userId) && isValidId(attendanceId) && isValidAttendance(request.resource.data, userId, attendanceId);
         allow update: if isOwner(userId) && isValidId(attendanceId) && isValidAttendance(request.resource.data, userId, attendanceId) && immutableOwnerFields(request.resource.data);
         allow delete: if isOwner(userId) && isValidId(attendanceId);
       }
 
       match /payments/{paymentId} {
-        allow read: if isOwner(userId) && isValidId(paymentId);
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(paymentId);
+        allow list: if isOwner(userId) && isValidId(userId);
         allow create: if isOwner(userId) && isValidId(paymentId) && isValidPayment(request.resource.data, userId, paymentId);
         allow update: if isOwner(userId) && isValidId(paymentId) && isValidPayment(request.resource.data, userId, paymentId) && immutableOwnerFields(request.resource.data);
         allow delete: if isOwner(userId) && isValidId(paymentId);
       }
 
       match /gymRecords/{recordId} {
-        allow read: if isOwner(userId) && isValidId(recordId);
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(recordId);
+        allow list: if isOwner(userId) && isValidId(userId);
         allow create: if isOwner(userId) && isValidId(recordId) && isValidGymRecord(request.resource.data, userId, recordId);
         allow update: if isOwner(userId) && isValidId(recordId) && isValidGymRecord(request.resource.data, userId, recordId) && immutableOwnerFields(request.resource.data);
         allow delete: if isOwner(userId) && isValidId(recordId);
       }
 
       match /workoutPlans/{planId} {
-        allow read: if isOwner(userId) && isValidId(planId);
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(planId);
+        allow list: if isOwner(userId) && isValidId(userId);
         allow create: if isOwner(userId) && isValidId(planId) && isValidWorkoutPlan(request.resource.data, userId, planId);
         allow update: if isOwner(userId) && isValidId(planId) && isValidWorkoutPlan(request.resource.data, userId, planId) && immutableOwnerFields(request.resource.data);
         allow delete: if isOwner(userId) && isValidId(planId);
       }
 
       match /tasks/{taskId} {
-        allow read: if isOwner(userId) && isValidId(taskId);
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(taskId);
+        allow list: if isOwner(userId) && isValidId(userId);
         allow create: if isOwner(userId) && isValidId(taskId) && isValidTask(request.resource.data, userId, taskId);
         allow update: if isOwner(userId) && isValidId(taskId) && isValidTask(request.resource.data, userId, taskId) && immutableOwnerFields(request.resource.data);
         allow delete: if isOwner(userId) && isValidId(taskId);
       }
 
       match /projects/{projectId} {
-        allow read: if isOwner(userId) && isValidId(projectId);
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(projectId);
+        allow list: if isOwner(userId) && isValidId(userId);
         allow create: if isOwner(userId) && isValidId(projectId) && isValidProject(request.resource.data, userId, projectId);
         allow update: if isOwner(userId) && isValidId(projectId) && isValidProject(request.resource.data, userId, projectId) && immutableOwnerFields(request.resource.data);
         allow delete: if isOwner(userId) && isValidId(projectId);
       }
 
       match /quickNotes/{noteId} {
-        allow read: if isOwner(userId) && isValidId(noteId);
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(noteId);
+        allow list: if isOwner(userId) && isValidId(userId);
         allow create: if isOwner(userId) && isValidId(noteId) && isValidQuickNote(request.resource.data, userId, noteId);
         allow update: if isOwner(userId) && isValidId(noteId) && isValidQuickNote(request.resource.data, userId, noteId) && immutableOwnerFields(request.resource.data);
         allow delete: if isOwner(userId) && isValidId(noteId);
       }
 
       match /shoppingList/{itemId} {
-        allow read: if isOwner(userId) && isValidId(itemId);
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(itemId);
+        allow list: if isOwner(userId) && isValidId(userId);
         allow create: if isOwner(userId) && isValidId(itemId) && isValidShoppingItem(request.resource.data, userId, itemId);
         allow update: if isOwner(userId) && isValidId(itemId) && isValidShoppingItem(request.resource.data, userId, itemId) && immutableOwnerFields(request.resource.data);
         allow delete: if isOwner(userId) && isValidId(itemId);
       }
 
       match /transactions/{transactionId} {
-        allow read: if isOwner(userId) && isValidId(transactionId);
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(transactionId);
+        allow list: if isOwner(userId) && isValidId(userId);
         allow create: if isOwner(userId) && isValidId(transactionId) && isValidTransaction(request.resource.data, userId, transactionId);
         allow update: if isOwner(userId) && isValidId(transactionId) && isValidTransaction(request.resource.data, userId, transactionId) && immutableOwnerFields(request.resource.data);
         allow delete: if isOwner(userId) && isValidId(transactionId);
       }
 
       match /salahRecords/{dateId} {
-        allow read: if isOwner(userId) && isValidId(dateId);
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(dateId);
+        allow list: if isOwner(userId) && isValidId(userId);
         allow create: if isOwner(userId) && isValidId(dateId) && isValidSalahRecord(request.resource.data, userId, dateId);
         allow update: if isOwner(userId) && isValidId(dateId) && isValidSalahRecord(request.resource.data, userId, dateId) && immutableOwnerFields(request.resource.data);
         allow delete: if isOwner(userId) && isValidId(dateId);
       }
 
       match /settings/{settingId} {
-        allow read: if isOwner(userId) && isValidId(settingId);
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(settingId);
+        allow list: if isOwner(userId) && isValidId(userId);
         allow create: if isOwner(userId) && isValidId(settingId) && isValidSetting(request.resource.data, userId, settingId);
         allow update: if isOwner(userId) && isValidId(settingId) && isValidSetting(request.resource.data, userId, settingId) && immutableOwnerFields(request.resource.data);
         allow delete: if isOwner(userId) && isValidId(settingId);

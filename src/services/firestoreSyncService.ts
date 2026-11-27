@@ -1164,10 +1164,16 @@ export async function cloudUpsertGymRecord(
   date: string,
   completed: boolean
 ): Promise<void> {
-  const payload = toGymRecordDoc(uid, date, completed);
-  const path = `users/${uid}/gymRecords/${payload.id}`;
+  const id = sanitizeDocId(normalizeDateStr(date), 'gym');
+  const path = `users/${uid}/gymRecords/${id}`;
   try {
-    await setDoc(doc(db, 'users', uid, 'gymRecords', payload.id), payload);
+    const ref = doc(db, 'users', uid, 'gymRecords', id);
+    const existing = await getDoc(ref);
+    const existingCreatedAt = existing.exists()
+      ? (existing.data()?.createdAt as string | undefined)
+      : undefined;
+    const payload = toGymRecordDoc(uid, date, completed, existingCreatedAt);
+    await setDoc(ref, payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }
