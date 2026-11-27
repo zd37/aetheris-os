@@ -95,12 +95,24 @@ function stripUndefined<T extends Record<string, any>>(obj: T): T {
 // Document Payload Builders (matching firestore.rules exactly)
 // ===============================================================
 
+let pendingRegistrationName: string | null = null;
+
+export function setPendingRegistrationName(name: string | null): void {
+  pendingRegistrationName = name && name.trim() ? name.trim().slice(0, 120) : null;
+}
+
+export function getPendingRegistrationName(): string | null {
+  return pendingRegistrationName;
+}
+
 export function toUserProfileDoc(user: User, existingCreatedAt?: string) {
   const ts = nowIso();
+  const resolvedName =
+    user.displayName || pendingRegistrationName || user.email?.split('@')[0] || 'Explorer';
   return stripUndefined({
     uid: user.uid,
     email: clampStr(user.email || '', 254),
-    displayName: clampStr(user.displayName || user.email?.split('@')[0] || 'Explorer', 120),
+    displayName: clampStr(resolvedName, 120),
     photoURL: user.photoURL ? clampStr(user.photoURL, 1024) : undefined,
     createdAt: normalizeTimestampStr(existingCreatedAt, ts),
     updatedAt: ts,
@@ -550,10 +562,11 @@ export async function ensureProfileAndMigrateLocalData(user: User): Promise<Migr
           prefRef,
           toSettingDoc(uid, 'preferences', {
             ...DEFAULT_PREFERENCES,
-            name: user.displayName || user.email?.split('@')[0] || '',
+            name: user.displayName || pendingRegistrationName || user.email?.split('@')[0] || '',
           })
         );
       }
+      pendingRegistrationName = null;
       return { performed: false, verified: true, migratedCount: 0 };
     }
 
@@ -763,6 +776,7 @@ export async function ensureProfileAndMigrateLocalData(user: User): Promise<Migr
 
     // Safe cleanup of legacy unauthenticated working cache AFTER verification
     clearLocalUnscopedWorkingStorage();
+    pendingRegistrationName = null;
 
     return {
       performed: ops.length > 0,

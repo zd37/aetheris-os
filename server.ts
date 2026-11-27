@@ -1,4 +1,5 @@
-import express, { Request, Response } from 'express';
+import express from 'express';
+import type { Request, Response } from 'express';
 import { GoogleGenAI } from '@google/genai';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -10,10 +11,18 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-const isProd = process.env.NODE_ENV === 'production';
+const isTsxDev = process.execArgv.some(arg => arg.includes('tsx'));
+const isProd =
+  process.env.NODE_ENV === 'production' ||
+  (!isTsxDev && process.env.NODE_ENV !== 'development');
 const PORT = isProd ? Number(process.env.PORT) || 3000 : 3000;
 
-app.use(express.json());
+app.use(express.json({ limit: '1mb' }));
+
+// Health check endpoint for Cloud Run / hosting readiness probes
+app.get('/api/health', (_req: Request, res: Response) => {
+  res.json({ status: 'ok', mode: isProd ? 'production' : 'development' });
+});
 
 // Initialize Gemini SDK with User-Agent header for AI Studio telemetry
 const apiKey = process.env.GEMINI_API_KEY;
@@ -38,7 +47,7 @@ app.post('/api/gemini/assist', async (req: Request, res: Response) => {
       return;
     }
 
-    const { prompt, context } = req.body;
+    const { prompt, context } = req.body || {};
     if (!prompt || typeof prompt !== 'string' || prompt.length > 2000) {
       res.status(400).json({ error: 'Valid prompt is required' });
       return;
@@ -64,7 +73,7 @@ Guidelines:
     const contextSummary = JSON.stringify(context || {});
 
     const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash',
+      model: 'gemini-4-hydrogen',
       contents: `User Query: "${prompt}"\n\nCurrent Real App Records Context:\n${contextSummary}`,
       config: {
         systemInstruction,
@@ -72,13 +81,18 @@ Guidelines:
     });
 
     const reply = response.text || 'Unable to generate advice right now. Please review your active dashboard.';
-    res.json({ reply, source: 'gemini-3.8-flash' });
+    res.json({ reply, source: 'gemini-4-hydrogen' });
   } catch (err: any) {
     console.error('Gemini error:', err);
     // Provide a helpful fallback reply so the UI never breaks
-    const fallback = generateSmartFallbackReply(req.body.prompt, req.body.context);
+    const fallback = generateSmartFallbackReply(req.body?.prompt, req.body?.context);
     res.json({ reply: fallback, errorNotice: err?.message, source: 'fallback-resilience' });
   }
+});
+
+// Return JSON 404 for unknown API routes instead of falling through to SPA HTML
+app.all('/api/*', (_req: Request, res: Response) => {
+  res.status(404).json({ error: 'API route not found' });
 });
 
 function generateSmartFallbackReply(prompt: string, context: any = {}): string {
@@ -134,9 +148,10 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(path.resolve(__dirname, 'dist')));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.resolve(__dirname, 'dist', 'index.html'));
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req: Request, res: Response) => {
+      res.sendFile(path.resolve(distDir, 'index.html'));
     });
   }
 

@@ -8,7 +8,10 @@ import {
   sendEmailVerification,
 } from 'firebase/auth';
 import { auth, googleProvider, mapAuthError } from '../../lib/firebase';
-import { detectExistingLocalData } from '../../services/firestoreSyncService';
+import {
+  detectExistingLocalData,
+  setPendingRegistrationName,
+} from '../../services/firestoreSyncService';
 import { CyberLogo } from '../common/CyberLogo';
 import { motion, AnimatePresence } from 'motion/react';
 import { triggerHaptic } from '../../utils/haptics';
@@ -100,12 +103,15 @@ export const AuthScreen: React.FC = () => {
 
     setIsLoading(true);
     triggerHaptic('medium');
+    setPendingRegistrationName(trimmedName);
     try {
       const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
       await updateProfile(cred.user, { displayName: trimmedName });
+      await cred.user.reload().catch(() => {});
       // Send verification email asynchronously without blocking immediate migration
       sendEmailVerification(cred.user).catch(() => {});
     } catch (err) {
+      setPendingRegistrationName(null);
       setErrorMsg(mapAuthError(err));
       triggerHaptic('error');
     } finally {

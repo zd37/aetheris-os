@@ -206,6 +206,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [syncError, setSyncError] = useState<string | null>(null);
   const [migrationState, setMigrationState] = useState<MigrationState>({ status: 'idle' });
   const activeUnsubscribeRef = useRef<(() => void) | null>(null);
+  const sessionEpochRef = useRef<number>(0);
 
   // Navigation & Modals
   const [activeTab, setActiveTab] = useState<ActiveTab>('home');
@@ -288,7 +289,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   // Helper to run migration & attach real-time cloud listeners for an authenticated user
-  const startCloudSessionForUser = async (user: User) => {
+  const startCloudSessionForUser = async (user: User, epoch: number) => {
     // Tear down any previous user's listeners first
     if (activeUnsubscribeRef.current) {
       activeUnsubscribeRef.current();
@@ -300,6 +301,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setMigrationState({ status: 'checking' });
 
     const migrationResult = await ensureProfileAndMigrateLocalData(user);
+
+    // Abort if user signed out or changed while migration was running
+    if (sessionEpochRef.current !== epoch) {
+      return;
+    }
 
     if (!migrationResult.verified) {
       // Do NOT proceed to clear local data or overwrite state if migration failed
@@ -337,12 +343,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       },
       onAiState: dismissedUntil => setGeminiSuggestionDismissedUntil(dismissedUntil),
       onInitialHydrationComplete: () => {
-        setIsCloudHydrated(true);
+        if (sessionEpochRef.current === epoch) {
+          setIsCloudHydrated(true);
+        }
       },
       onSyncStatusChange: status => setSyncStatus(status),
       onSyncError: msg => setSyncError(msg),
     });
 
+    if (sessionEpochRef.current !== epoch) {
+      unsub();
+      return;
+    }
     activeUnsubscribeRef.current = unsub;
   };
 
@@ -351,6 +363,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let active = true;
     const unsubAuth = onAuthStateChanged(auth, async user => {
       if (!active) return;
+
+      const epoch = ++sessionEpochRef.current;
 
       if (activeUnsubscribeRef.current) {
         activeUnsubscribeRef.current();
@@ -368,11 +382,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       clearInMemoryUserState();
       setCurrentUser(user);
       setAuthReady(true);
-      await startCloudSessionForUser(user);
+      await startCloudSessionForUser(user, epoch);
     });
 
     return () => {
       active = false;
+      sessionEpochRef.current += 1;
       unsubAuth();
       if (activeUnsubscribeRef.current) {
         activeUnsubscribeRef.current();
@@ -383,10 +398,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const retryMigration = async () => {
     if (!currentUser) return;
-    await startCloudSessionForUser(currentUser);
+    const epoch = ++sessionEpochRef.current;
+    await startCloudSessionForUser(currentUser, epoch);
   };
 
   const logout = async () => {
+    sessionEpochRef.current += 1;
     if (activeUnsubscribeRef.current) {
       activeUnsubscribeRef.current();
       activeUnsubscribeRef.current = null;

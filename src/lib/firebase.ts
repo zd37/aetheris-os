@@ -1,9 +1,11 @@
 import { initializeApp, getApps, getApp, FirebaseApp } from 'firebase/app';
 import {
   getAuth,
+  initializeAuth,
   GoogleAuthProvider,
+  indexedDBLocalPersistence,
   browserLocalPersistence,
-  setPersistence,
+  browserPopupRedirectResolver,
   Auth,
 } from 'firebase/auth';
 import {
@@ -24,12 +26,18 @@ if (getApps().length === 0) {
   app = getApp();
 }
 
-export const auth: Auth = getAuth(app);
+function createAuthInstance(): Auth {
+  try {
+    return initializeAuth(app, {
+      persistence: [indexedDBLocalPersistence, browserLocalPersistence],
+      popupRedirectResolver: browserPopupRedirectResolver,
+    });
+  } catch {
+    return getAuth(app);
+  }
+}
 
-// Ensure session persistence across browser reloads
-setPersistence(auth, browserLocalPersistence).catch(err => {
-  console.warn('[Aetheris Firebase] Auth persistence setup warning:', err);
-});
+export const auth: Auth = createAuthInstance();
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -149,6 +157,7 @@ export async function testConnection(): Promise<void> {
 export function mapAuthError(error: unknown): string {
   const code = (error as { code?: string })?.code || '';
   const msg = error instanceof Error ? error.message : String(error);
+  const currentHost = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
 
   switch (code) {
     case 'auth/invalid-credential':
@@ -157,22 +166,34 @@ export function mapAuthError(error: unknown): string {
       return 'Invalid email or password. Please check your credentials and try again.';
     case 'auth/email-already-in-use':
       return 'An account with this email address already exists. Try signing in instead.';
+    case 'auth/account-exists-with-different-credential':
+      return 'An account already exists with this email using a different sign-in method (Google or Email/Password). Use that sign-in method instead.';
     case 'auth/weak-password':
       return 'Password is too weak. Please choose at least 6 characters.';
     case 'auth/invalid-email':
       return 'Please enter a valid email address.';
+    case 'auth/user-disabled':
+      return 'This account has been disabled in Firebase Authentication.';
     case 'auth/too-many-requests':
       return 'Too many attempts. Please wait a moment before trying again.';
     case 'auth/popup-closed-by-user':
       return 'Google sign-in window was closed before completing authentication.';
+    case 'auth/cancelled-popup-request':
+      return 'A sign-in popup is already open. Please finish or close it and try again.';
     case 'auth/popup-blocked':
       return 'Pop-up was blocked by your browser. Please allow pop-ups for this site and try again.';
+    case 'auth/unauthorized-domain':
+      return `Domain "${currentHost}" is not authorized for sign-in yet. Add "${currentHost}" in Firebase Console -> Authentication -> Settings -> Authorized domains.`;
     case 'auth/operation-not-allowed':
       return 'Email/Password sign-in is not yet enabled in Firebase Console -> Authentication -> Sign-in method. You can use Google Sign-In or enable Email/Password in Firebase Console.';
     case 'auth/network-request-failed':
       return 'Network error while contacting authentication servers. Check your internet connection.';
     case 'auth/requires-recent-login':
       return 'For security, please log out and sign back in before changing sensitive credentials.';
+    case 'auth/invalid-api-key':
+      return 'Firebase API configuration is invalid. Please check firebase-applet-config.json.';
+    case 'auth/internal-error':
+      return 'Authentication service returned an internal error. Please refresh and try again.';
     default:
       return msg.replace(/^Firebase:\s*/i, '').trim() || 'Authentication failed. Please try again.';
   }
