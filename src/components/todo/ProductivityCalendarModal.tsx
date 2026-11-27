@@ -361,20 +361,24 @@ export const ProductivityCalendarModal: React.FC<ProductivityCalendarModalProps>
               <div className="pt-1 border-t border-[#202c3d]/30">
                 <div className="flex items-center justify-between flex-wrap gap-2 text-[10px] font-mono text-[#91a2b8] px-1">
                   <div className="flex items-center space-x-1.5">
-                    <span className="w-2 h-2 rounded-full bg-[#5cffb7]" />
-                    <span>100%</span>
+                    <span className="w-2 h-2 rounded-full bg-[#15803d] ring-1 ring-[#16a34a]" />
+                    <span>80–100%</span>
+                  </div>
+                  <div className="flex items-center space-x-1.5">
+                    <span className="w-2 h-2 rounded-full bg-[#86efac]" />
+                    <span>60–79%</span>
                   </div>
                   <div className="flex items-center space-x-1.5">
                     <span className="w-2 h-2 rounded-full bg-[#facc15]" />
-                    <span>75–99%</span>
+                    <span>40–59%</span>
                   </div>
                   <div className="flex items-center space-x-1.5">
                     <span className="w-2 h-2 rounded-full bg-[#fb923c]" />
-                    <span>40–74%</span>
+                    <span>20–39%</span>
                   </div>
                   <div className="flex items-center space-x-1.5">
                     <span className="w-2 h-2 rounded-full bg-[#ff5c78]" />
-                    <span>0–39%</span>
+                    <span>0–19%</span>
                   </div>
                   <div className="flex items-center space-x-1.5">
                     <span className="w-2 h-2 rounded-full bg-[#43556d]" />

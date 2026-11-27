@@ -6,6 +6,15 @@ export type AttendanceStatus = 'completed' | 'missed' | 'rescheduled' | 'unmarke
 export type AppSection = 'home' | 'tuition' | 'gym' | 'todo' | 'projects' | 'money';
 export type ActiveTab = AppSection;
 
+export type CloudSyncStatus = 'synced' | 'syncing' | 'offline' | 'error';
+
+export interface MigrationState {
+  status: 'idle' | 'checking' | 'migrating' | 'verifying' | 'completed' | 'error';
+  error?: string;
+  migratedCount?: number;
+  lastVerifiedAt?: string;
+}
+
 export interface UserPreferences {
   name: string;
   onboardingCompleted: boolean;
@@ -38,6 +47,8 @@ export interface Student {
   altPhone?: string;
   address?: string;
   targetFee?: number;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface AttendanceRecord {
@@ -48,6 +59,8 @@ export interface AttendanceRecord {
   topic?: string;
   time?: string;
   rescheduledToDate?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface TuitionPayment {
@@ -60,6 +73,8 @@ export interface TuitionPayment {
   status: 'Paid' | 'Partial';
   method?: string; // e.g. 'Cash', 'bKash', 'Nagad', 'Bank Transfer'
   notes?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface SalahDayRecord {
@@ -69,6 +84,8 @@ export interface SalahDayRecord {
   asr: boolean;
   maghrib: boolean;
   isha: boolean;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface GymExercise {
@@ -86,6 +103,8 @@ export interface GymWorkoutPlan {
   focus: string;
   restTimerSeconds: number;
   exercises: GymExercise[];
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface TaskItem {
@@ -100,6 +119,8 @@ export interface TaskItem {
   period: 'daily' | 'weekly' | 'monthly';
   completedAt?: string; // ISO string or timestamp of actual completion date
   carriedFromId?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export type TransactionType = 'income' | 'expense';
@@ -113,6 +134,7 @@ export interface TransactionItem {
   description?: string;
   paymentMethod?: string; // Cash, bKash, Nagad, Bank, etc.
   createdAt: string;
+  updatedAt?: string;
   isLegacyTuition?: boolean;
 }
 
@@ -140,6 +162,7 @@ export interface ShoppingItem {
   price: number; // ৳
   completed: boolean;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface ProjectMilestone {
@@ -158,6 +181,8 @@ export interface ProjectItem {
   milestones: ProjectMilestone[];
   repoUrl?: string;
   docUrl?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface AppDataBackup {

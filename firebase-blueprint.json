@@ -1,0 +1,292 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account metadata stored at users/{userId}",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID" },
+        "email": { "type": "string", "description": "User email address" },
+        "displayName": { "type": "string", "description": "Full display name" },
+        "photoURL": { "type": "string", "description": "Optional profile avatar URL" },
+        "createdAt": { "type": "string", "description": "ISO timestamp of creation" },
+        "updatedAt": { "type": "string", "description": "ISO timestamp of last update" }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "Student": {
+      "title": "Student",
+      "description": "Tuition student profile owned by the user",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "initials": { "type": "string" },
+        "gradeOrClass": { "type": "string" },
+        "school": { "type": "string" },
+        "phone": { "type": "string" },
+        "subjects": { "type": "array", "items": { "type": "string" } },
+        "monthlyTarget": { "type": "number" },
+        "monthlyFee": { "type": "number" },
+        "preferredDays": { "type": "array", "items": { "type": "string" } },
+        "notes": { "type": "string" },
+        "paymentStatus": { "type": "string", "enum": ["Paid", "Pending", "Partial"] },
+        "dueAmount": { "type": "number" },
+        "rescheduledCount": { "type": "number" },
+        "attendanceRate": { "type": "number" },
+        "nextSessionTime": { "type": "string" },
+        "parentName": { "type": "string" },
+        "parentPhone": { "type": "string" },
+        "altPhone": { "type": "string" },
+        "address": { "type": "string" },
+        "targetFee": { "type": "number" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "userId", "name", "initials", "gradeOrClass", "subjects", "monthlyTarget", "monthlyFee", "preferredDays", "paymentStatus", "dueAmount", "createdAt", "updatedAt"]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Tuition attendance mark for a student on a date",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "date": { "type": "string" },
+        "studentId": { "type": "string" },
+        "status": { "type": "string", "enum": ["completed", "missed", "rescheduled", "unmarked"] },
+        "topic": { "type": "string" },
+        "time": { "type": "string" },
+        "rescheduledToDate": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "userId", "date", "studentId", "status", "createdAt", "updatedAt"]
+    },
+    "TuitionPayment": {
+      "title": "TuitionPayment",
+      "description": "Tuition fee payment record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "studentId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "amount": { "type": "number" },
+        "paymentDate": { "type": "string" },
+        "month": { "type": "string" },
+        "status": { "type": "string", "enum": ["Paid", "Partial"] },
+        "method": { "type": "string" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "userId", "studentId", "amount", "paymentDate", "month", "status", "createdAt", "updatedAt"]
+    },
+    "GymRecord": {
+      "title": "GymRecord",
+      "description": "Daily gym workout attendance record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "date": { "type": "string" },
+        "completed": { "type": "boolean" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "userId", "date", "completed", "createdAt", "updatedAt"]
+    },
+    "GymWorkoutPlan": {
+      "title": "GymWorkoutPlan",
+      "description": "Workout plan with exercises",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "focus": { "type": "string" },
+        "restTimerSeconds": { "type": "number" },
+        "exercises": { "type": "array" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "userId", "title", "focus", "restTimerSeconds", "exercises", "createdAt", "updatedAt"]
+    },
+    "TaskItem": {
+      "title": "TaskItem",
+      "description": "Daily, weekly, or monthly task item",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "completed": { "type": "boolean" },
+        "priority": { "type": "string", "enum": ["High", "Medium", "Low"] },
+        "category": { "type": "string", "enum": ["Uni", "Tuition", "Health", "Personal", "Work"] },
+        "dueDate": { "type": "string" },
+        "dueTime": { "type": "string" },
+        "period": { "type": "string", "enum": ["daily", "weekly", "monthly"] },
+        "completedAt": { "type": "string" },
+        "carriedFromId": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "userId", "title", "completed", "priority", "category", "dueDate", "period", "createdAt", "updatedAt"]
+    },
+    "ProjectItem": {
+      "title": "ProjectItem",
+      "description": "Project workspace item with milestones",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "status": { "type": "string", "enum": ["In Progress", "Completed", "On Hold", "Not Started"] },
+        "progress": { "type": "number" },
+        "nextVector": { "type": "string" },
+        "milestones": { "type": "array" },
+        "repoUrl": { "type": "string" },
+        "docUrl": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "userId", "title", "description", "status", "progress", "nextVector", "milestones", "createdAt", "updatedAt"]
+    },
+    "QuickNote": {
+      "title": "QuickNote",
+      "description": "Quick note entry",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "content": { "type": "string" },
+        "tags": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "userId", "content", "tags", "createdAt", "updatedAt"]
+    },
+    "ShoppingItem": {
+      "title": "ShoppingItem",
+      "description": "Things to buy item",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "note": { "type": "string" },
+        "price": { "type": "number" },
+        "completed": { "type": "boolean" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "userId", "title", "price", "completed", "createdAt", "updatedAt"]
+    },
+    "TransactionItem": {
+      "title": "TransactionItem",
+      "description": "Manual income or expense ledger entry",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "type": { "type": "string", "enum": ["income", "expense"] },
+        "amount": { "type": "number" },
+        "category": { "type": "string" },
+        "date": { "type": "string" },
+        "description": { "type": "string" },
+        "paymentMethod": { "type": "string" },
+        "isLegacyTuition": { "type": "boolean" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "userId", "type", "amount", "category", "date", "createdAt", "updatedAt"]
+    },
+    "SalahDayRecord": {
+      "title": "SalahDayRecord",
+      "description": "Daily Salah prayer tracking record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "date": { "type": "string" },
+        "fajr": { "type": "boolean" },
+        "dhuhr": { "type": "boolean" },
+        "asr": { "type": "boolean" },
+        "maghrib": { "type": "boolean" },
+        "isha": { "type": "boolean" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "userId", "date", "fajr", "dhuhr", "asr", "maghrib", "isha", "createdAt", "updatedAt"]
+    },
+    "UserSetting": {
+      "title": "UserSetting",
+      "description": "Application settings, notification preferences, gym config, and migration metadata",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "userId", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "User profile document"
+    },
+    "/users/{userId}/students/{studentId}": {
+      "schema": "Student",
+      "description": "User-scoped tuition student profiles"
+    },
+    "/users/{userId}/attendance/{attendanceId}": {
+      "schema": "AttendanceRecord",
+      "description": "User-scoped tuition attendance records"
+    },
+    "/users/{userId}/payments/{paymentId}": {
+      "schema": "TuitionPayment",
+      "description": "User-scoped tuition payment history"
+    },
+    "/users/{userId}/gymRecords/{recordId}": {
+      "schema": "GymRecord",
+      "description": "User-scoped daily gym attendance logs"
+    },
+    "/users/{userId}/workoutPlans/{planId}": {
+      "schema": "GymWorkoutPlan",
+      "description": "User-scoped workout routines and exercises"
+    },
+    "/users/{userId}/tasks/{taskId}": {
+      "schema": "TaskItem",
+      "description": "User-scoped daily, weekly, and monthly tasks"
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": "ProjectItem",
+      "description": "User-scoped projects and milestones"
+    },
+    "/users/{userId}/quickNotes/{noteId}": {
+      "schema": "QuickNote",
+      "description": "User-scoped quick notes"
+    },
+    "/users/{userId}/shoppingList/{itemId}": {
+      "schema": "ShoppingItem",
+      "description": "User-scoped things to buy list"
+    },
+    "/users/{userId}/transactions/{transactionId}": {
+      "schema": "TransactionItem",
+      "description": "User-scoped personal income and expense transactions"
+    },
+    "/users/{userId}/salahRecords/{dateId}": {
+      "schema": "SalahDayRecord",
+      "description": "User-scoped daily Salah prayer records"
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": "UserSetting",
+      "description": "User-scoped preferences, notifications, gym configuration, and migration verification state"
+    }
+  }
+}

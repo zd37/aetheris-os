@@ -1,0 +1,346 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9._-]+$');
+    }
+
+    function isValidDateStr(d) {
+      return d is string && d.size() >= 8 && d.size() <= 32;
+    }
+
+    function isValidTimestampStr(ts) {
+      return ts is string && ts.size() >= 10 && ts.size() <= 40;
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalNumber(data, key, minVal, maxVal) {
+      return !(key in data) || data[key] == null || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function isOptionalBool(data, key) {
+      return !(key in data) || data[key] == null || (data[key] is bool);
+    }
+
+    function immutableOwnerFields(data) {
+      return (!('userId' in resource.data) || data.userId == resource.data.userId)
+        && (!('id' in resource.data) || data.id == resource.data.id)
+        && (!('createdAt' in resource.data) || data.createdAt == resource.data.createdAt);
+    }
+
+    // ===============================================================
+    // Entity Validators
+    // ===============================================================
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && data.email is string && data.email.size() <= 254
+        && data.displayName is string && data.displayName.size() <= 120
+        && isOptionalString(data, 'photoURL', 1024)
+        && isValidTimestampStr(data.createdAt)
+        && isValidTimestampStr(data.updatedAt);
+    }
+
+    function isValidStudent(data, userId, studentId) {
+      return data.keys().hasAll(['id', 'userId', 'name', 'initials', 'gradeOrClass', 'subjects', 'monthlyTarget', 'monthlyFee', 'preferredDays', 'paymentStatus', 'dueAmount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'name', 'initials', 'gradeOrClass', 'school', 'phone', 'subjects', 'monthlyTarget', 'monthlyFee', 'preferredDays', 'notes', 'paymentStatus', 'dueAmount', 'rescheduledCount', 'attendanceRate', 'nextSessionTime', 'parentName', 'parentPhone', 'altPhone', 'address', 'targetFee', 'createdAt', 'updatedAt'])
+        && data.id == studentId
+        && data.userId == userId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.initials is string && data.initials.size() >= 1 && data.initials.size() <= 4
+        && data.gradeOrClass is string && data.gradeOrClass.size() <= 80
+        && isOptionalString(data, 'school', 150)
+        && isOptionalString(data, 'phone', 40)
+        && data.subjects is list && data.subjects.size() <= 20
+        && data.monthlyTarget is number && data.monthlyTarget >= 0 && data.monthlyTarget <= 100
+        && data.monthlyFee is number && data.monthlyFee >= 0 && data.monthlyFee <= 1000000
+        && data.preferredDays is list && data.preferredDays.size() <= 7
+        && isOptionalString(data, 'notes', 2000)
+        && data.paymentStatus in ['Paid', 'Pending', 'Partial']
+        && data.dueAmount is number && data.dueAmount >= 0 && data.dueAmount <= 1000000
+        && isOptionalNumber(data, 'rescheduledCount', 0, 10000)
+        && isOptionalNumber(data, 'attendanceRate', 0, 100)
+        && isOptionalString(data, 'nextSessionTime', 40)
+        && isOptionalString(data, 'parentName', 120)
+        && isOptionalString(data, 'parentPhone', 40)
+        && isOptionalString(data, 'altPhone', 40)
+        && isOptionalString(data, 'address', 300)
+        && isOptionalNumber(data, 'targetFee', 0, 1000000)
+        && isValidTimestampStr(data.createdAt)
+        && isValidTimestampStr(data.updatedAt);
+    }
+
+    function isValidAttendance(data, userId, attendanceId) {
+      return data.keys().hasAll(['id', 'userId', 'date', 'studentId', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'date', 'studentId', 'status', 'topic', 'time', 'rescheduledToDate', 'createdAt', 'updatedAt'])
+        && data.id == attendanceId
+        && data.userId == userId
+        && isValidDateStr(data.date)
+        && isValidId(data.studentId)
+        && data.status in ['completed', 'missed', 'rescheduled', 'unmarked']
+        && isOptionalString(data, 'topic', 250)
+        && isOptionalString(data, 'time', 40)
+        && isOptionalString(data, 'rescheduledToDate', 32)
+        && isValidTimestampStr(data.createdAt)
+        && isValidTimestampStr(data.updatedAt);
+    }
+
+    function isValidPayment(data, userId, paymentId) {
+      return data.keys().hasAll(['id', 'userId', 'studentId', 'amount', 'paymentDate', 'month', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'studentId', 'studentName', 'amount', 'paymentDate', 'month', 'status', 'method', 'notes', 'createdAt', 'updatedAt'])
+        && data.id == paymentId
+        && data.userId == userId
+        && isValidId(data.studentId)
+        && isOptionalString(data, 'studentName', 120)
+        && data.amount is number && data.amount >= 0 && data.amount <= 10000000
+        && isValidDateStr(data.paymentDate)
+        && data.month is string && data.month.size() >= 1 && data.month.size() <= 40
+        && data.status in ['Paid', 'Partial']
+        && isOptionalString(data, 'method', 60)
+        && isOptionalString(data, 'notes', 500)
+        && isValidTimestampStr(data.createdAt)
+        && isValidTimestampStr(data.updatedAt);
+    }
+
+    function isValidGymRecord(data, userId, recordId) {
+      return data.keys().hasAll(['id', 'userId', 'date', 'completed', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'date', 'completed', 'createdAt', 'updatedAt'])
+        && data.id == recordId
+        && data.userId == userId
+        && isValidDateStr(data.date)
+        && data.completed is bool
+        && isValidTimestampStr(data.createdAt)
+        && isValidTimestampStr(data.updatedAt);
+    }
+
+    function isValidWorkoutPlan(data, userId, planId) {
+      return data.keys().hasAll(['id', 'userId', 'title', 'focus', 'restTimerSeconds', 'exercises', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'title', 'focus', 'restTimerSeconds', 'exercises', 'createdAt', 'updatedAt'])
+        && data.id == planId
+        && data.userId == userId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 150
+        && data.focus is string && data.focus.size() <= 200
+        && data.restTimerSeconds is number && data.restTimerSeconds >= 0 && data.restTimerSeconds <= 3600
+        && data.exercises is list && data.exercises.size() <= 50
+        && isValidTimestampStr(data.createdAt)
+        && isValidTimestampStr(data.updatedAt);
+    }
+
+    function isValidTask(data, userId, taskId) {
+      return data.keys().hasAll(['id', 'userId', 'title', 'completed', 'priority', 'category', 'dueDate', 'period', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'title', 'description', 'completed', 'priority', 'category', 'dueDate', 'dueTime', 'period', 'completedAt', 'carriedFromId', 'createdAt', 'updatedAt'])
+        && data.id == taskId
+        && data.userId == userId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 300
+        && isOptionalString(data, 'description', 2000)
+        && data.completed is bool
+        && data.priority in ['High', 'Medium', 'Low']
+        && data.category in ['Uni', 'Tuition', 'Health', 'Personal', 'Work']
+        && isValidDateStr(data.dueDate)
+        && isOptionalString(data, 'dueTime', 40)
+        && data.period in ['daily', 'weekly', 'monthly']
+        && isOptionalString(data, 'completedAt', 64)
+        && isOptionalString(data, 'carriedFromId', 128)
+        && isValidTimestampStr(data.createdAt)
+        && isValidTimestampStr(data.updatedAt);
+    }
+
+    function isValidProject(data, userId, projectId) {
+      return data.keys().hasAll(['id', 'userId', 'title', 'description', 'status', 'progress', 'nextVector', 'milestones', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'title', 'description', 'status', 'progress', 'nextVector', 'milestones', 'repoUrl', 'docUrl', 'createdAt', 'updatedAt'])
+        && data.id == projectId
+        && data.userId == userId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 150
+        && data.description is string && data.description.size() <= 2000
+        && data.status in ['In Progress', 'Completed', 'On Hold', 'Not Started']
+        && data.progress is number && data.progress >= 0 && data.progress <= 100
+        && data.nextVector is string && data.nextVector.size() <= 300
+        && data.milestones is list && data.milestones.size() <= 100
+        && isOptionalString(data, 'repoUrl', 500)
+        && isOptionalString(data, 'docUrl', 500)
+        && isValidTimestampStr(data.createdAt)
+        && isValidTimestampStr(data.updatedAt);
+    }
+
+    function isValidQuickNote(data, userId, noteId) {
+      return data.keys().hasAll(['id', 'userId', 'content', 'tags', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'content', 'tags', 'createdAt', 'updatedAt'])
+        && data.id == noteId
+        && data.userId == userId
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 5000
+        && data.tags is list && data.tags.size() <= 20
+        && isValidTimestampStr(data.createdAt)
+        && isValidTimestampStr(data.updatedAt);
+    }
+
+    function isValidShoppingItem(data, userId, itemId) {
+      return data.keys().hasAll(['id', 'userId', 'title', 'price', 'completed', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'title', 'note', 'price', 'completed', 'createdAt', 'updatedAt'])
+        && data.id == itemId
+        && data.userId == userId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && isOptionalString(data, 'note', 500)
+        && data.price is number && data.price >= 0 && data.price <= 100000000
+        && data.completed is bool
+        && isValidTimestampStr(data.createdAt)
+        && isValidTimestampStr(data.updatedAt);
+    }
+
+    function isValidTransaction(data, userId, transactionId) {
+      return data.keys().hasAll(['id', 'userId', 'type', 'amount', 'category', 'date', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'type', 'amount', 'category', 'date', 'description', 'paymentMethod', 'isLegacyTuition', 'createdAt', 'updatedAt'])
+        && data.id == transactionId
+        && data.userId == userId
+        && data.type in ['income', 'expense']
+        && data.amount is number && data.amount >= 0 && data.amount <= 100000000
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && isValidDateStr(data.date)
+        && isOptionalString(data, 'description', 500)
+        && isOptionalString(data, 'paymentMethod', 60)
+        && isOptionalBool(data, 'isLegacyTuition')
+        && isValidTimestampStr(data.createdAt)
+        && isValidTimestampStr(data.updatedAt);
+    }
+
+    function isValidSalahRecord(data, userId, dateId) {
+      return data.keys().hasAll(['id', 'userId', 'date', 'fajr', 'dhuhr', 'asr', 'maghrib', 'isha', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'date', 'fajr', 'dhuhr', 'asr', 'maghrib', 'isha', 'createdAt', 'updatedAt'])
+        && data.id == dateId
+        && data.userId == userId
+        && isValidDateStr(data.date)
+        && data.fajr is bool
+        && data.dhuhr is bool
+        && data.asr is bool
+        && data.maghrib is bool
+        && data.isha is bool
+        && isValidTimestampStr(data.createdAt)
+        && isValidTimestampStr(data.updatedAt);
+    }
+
+    function isValidSetting(data, userId, settingId) {
+      return settingId in ['preferences', 'notifications', 'gymConfig', 'migration', 'aiState']
+        && data.keys().hasAll(['id', 'userId', 'updatedAt'])
+        && data.id == settingId
+        && data.userId == userId
+        && isValidTimestampStr(data.updatedAt)
+        && data.size() <= 20;
+    }
+
+    // ===============================================================
+    // User-Scoped Rules
+    // ===============================================================
+    match /users/{userId} {
+      allow read: if isOwner(userId) && isValidId(userId);
+      allow create: if isOwner(userId) && isValidId(userId) && isValidUserProfile(request.resource.data, userId);
+      allow update: if isOwner(userId) && isValidId(userId) && isValidUserProfile(request.resource.data, userId)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /students/{studentId} {
+        allow read: if isOwner(userId) && isValidId(studentId);
+        allow create: if isOwner(userId) && isValidId(studentId) && isValidStudent(request.resource.data, userId, studentId);
+        allow update: if isOwner(userId) && isValidId(studentId) && isValidStudent(request.resource.data, userId, studentId) && immutableOwnerFields(request.resource.data);
+        allow delete: if isOwner(userId) && isValidId(studentId);
+      }
+
+      match /attendance/{attendanceId} {
+        allow read: if isOwner(userId) && isValidId(attendanceId);
+        allow create: if isOwner(userId) && isValidId(attendanceId) && isValidAttendance(request.resource.data, userId, attendanceId);
+        allow update: if isOwner(userId) && isValidId(attendanceId) && isValidAttendance(request.resource.data, userId, attendanceId) && immutableOwnerFields(request.resource.data);
+        allow delete: if isOwner(userId) && isValidId(attendanceId);
+      }
+
+      match /payments/{paymentId} {
+        allow read: if isOwner(userId) && isValidId(paymentId);
+        allow create: if isOwner(userId) && isValidId(paymentId) && isValidPayment(request.resource.data, userId, paymentId);
+        allow update: if isOwner(userId) && isValidId(paymentId) && isValidPayment(request.resource.data, userId, paymentId) && immutableOwnerFields(request.resource.data);
+        allow delete: if isOwner(userId) && isValidId(paymentId);
+      }
+
+      match /gymRecords/{recordId} {
+        allow read: if isOwner(userId) && isValidId(recordId);
+        allow create: if isOwner(userId) && isValidId(recordId) && isValidGymRecord(request.resource.data, userId, recordId);
+        allow update: if isOwner(userId) && isValidId(recordId) && isValidGymRecord(request.resource.data, userId, recordId) && immutableOwnerFields(request.resource.data);
+        allow delete: if isOwner(userId) && isValidId(recordId);
+      }
+
+      match /workoutPlans/{planId} {
+        allow read: if isOwner(userId) && isValidId(planId);
+        allow create: if isOwner(userId) && isValidId(planId) && isValidWorkoutPlan(request.resource.data, userId, planId);
+        allow update: if isOwner(userId) && isValidId(planId) && isValidWorkoutPlan(request.resource.data, userId, planId) && immutableOwnerFields(request.resource.data);
+        allow delete: if isOwner(userId) && isValidId(planId);
+      }
+
+      match /tasks/{taskId} {
+        allow read: if isOwner(userId) && isValidId(taskId);
+        allow create: if isOwner(userId) && isValidId(taskId) && isValidTask(request.resource.data, userId, taskId);
+        allow update: if isOwner(userId) && isValidId(taskId) && isValidTask(request.resource.data, userId, taskId) && immutableOwnerFields(request.resource.data);
+        allow delete: if isOwner(userId) && isValidId(taskId);
+      }
+
+      match /projects/{projectId} {
+        allow read: if isOwner(userId) && isValidId(projectId);
+        allow create: if isOwner(userId) && isValidId(projectId) && isValidProject(request.resource.data, userId, projectId);
+        allow update: if isOwner(userId) && isValidId(projectId) && isValidProject(request.resource.data, userId, projectId) && immutableOwnerFields(request.resource.data);
+        allow delete: if isOwner(userId) && isValidId(projectId);
+      }
+
+      match /quickNotes/{noteId} {
+        allow read: if isOwner(userId) && isValidId(noteId);
+        allow create: if isOwner(userId) && isValidId(noteId) && isValidQuickNote(request.resource.data, userId, noteId);
+        allow update: if isOwner(userId) && isValidId(noteId) && isValidQuickNote(request.resource.data, userId, noteId) && immutableOwnerFields(request.resource.data);
+        allow delete: if isOwner(userId) && isValidId(noteId);
+      }
+
+      match /shoppingList/{itemId} {
+        allow read: if isOwner(userId) && isValidId(itemId);
+        allow create: if isOwner(userId) && isValidId(itemId) && isValidShoppingItem(request.resource.data, userId, itemId);
+        allow update: if isOwner(userId) && isValidId(itemId) && isValidShoppingItem(request.resource.data, userId, itemId) && immutableOwnerFields(request.resource.data);
+        allow delete: if isOwner(userId) && isValidId(itemId);
+      }
+
+      match /transactions/{transactionId} {
+        allow read: if isOwner(userId) && isValidId(transactionId);
+        allow create: if isOwner(userId) && isValidId(transactionId) && isValidTransaction(request.resource.data, userId, transactionId);
+        allow update: if isOwner(userId) && isValidId(transactionId) && isValidTransaction(request.resource.data, userId, transactionId) && immutableOwnerFields(request.resource.data);
+        allow delete: if isOwner(userId) && isValidId(transactionId);
+      }
+
+      match /salahRecords/{dateId} {
+        allow read: if isOwner(userId) && isValidId(dateId);
+        allow create: if isOwner(userId) && isValidId(dateId) && isValidSalahRecord(request.resource.data, userId, dateId);
+        allow update: if isOwner(userId) && isValidId(dateId) && isValidSalahRecord(request.resource.data, userId, dateId) && immutableOwnerFields(request.resource.data);
+        allow delete: if isOwner(userId) && isValidId(dateId);
+      }
+
+      match /settings/{settingId} {
+        allow read: if isOwner(userId) && isValidId(settingId);
+        allow create: if isOwner(userId) && isValidId(settingId) && isValidSetting(request.resource.data, userId, settingId);
+        allow update: if isOwner(userId) && isValidId(settingId) && isValidSetting(request.resource.data, userId, settingId) && immutableOwnerFields(request.resource.data);
+        allow delete: if isOwner(userId) && isValidId(settingId);
+      }
+    }
+
+    // Default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

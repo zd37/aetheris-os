@@ -9,9 +9,11 @@ import { TodoScreen } from './components/todo/TodoScreen';
 import { ProjectsScreen } from './components/projects/ProjectsScreen';
 import { MoneyManagementScreen } from './components/money/MoneyManagementScreen';
 import { OnboardingFlow } from './components/onboarding/OnboardingFlow';
+import { AuthScreen } from './components/auth/AuthScreen';
 import { GeminiModal } from './components/gemini/GeminiModal';
 import { ProfileSettingsModal } from './components/profile/ProfileSettingsModal';
 import { CyberLogo } from './components/common/CyberLogo';
+import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   displaySystemNotification,
@@ -19,26 +21,45 @@ import {
   getNotificationPermissionStatus,
 } from './services/notificationService';
 
+const CyberLoadingScreen: React.FC<{ label: string }> = ({ label }) => (
+  <div className="fixed inset-0 bg-[#070b12] flex flex-col items-center justify-center text-[#edf5ff] z-50">
+    <div className="w-16 h-16 rounded-2xl bg-[#0c1320] border border-[#35d9ff]/30 flex items-center justify-center text-[#35d9ff] shadow-[0_0_24px_rgba(53,217,255,0.2)] mb-4">
+      <CyberLogo size="md" />
+    </div>
+    <div className="flex items-center space-x-2">
+      <span className="w-1.5 h-1.5 rounded-full bg-[#35d9ff] animate-ping" />
+      <span className="font-mono text-xs tracking-widest uppercase text-[#91a2b8]">
+        {label}
+      </span>
+    </div>
+  </div>
+);
+
 const MainAppContent: React.FC = () => {
-  const { activeTab, preferences, isStorageReady, notificationPreferences } = useApp();
+  const {
+    currentUser,
+    authReady,
+    isCloudHydrated,
+    migrationState,
+    retryMigration,
+    logout,
+    activeTab,
+    preferences,
+    notificationPreferences,
+  } = useApp();
 
   // Register Service Worker and Daily Notification Scheduler
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || !currentUser) return;
 
-    // 1. Register Service Worker for PWA Web Push
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker
         .register('/sw.js')
-        .then(reg => {
-          console.log('[Aetheris PWA] Service Worker registered:', reg.scope);
-        })
         .catch(err => {
           console.warn('[Aetheris PWA] Service Worker registration failed:', err);
         });
     }
 
-    // 2. Scheduled Notification Heartbeat Checker (runs every 60s while active)
     const checkSchedule = () => {
       if (!notificationPreferences?.enabled) return;
       if (getNotificationPermissionStatus() !== 'granted') return;
@@ -49,7 +70,6 @@ const MainAppContent: React.FC = () => {
       const currentTimeStr = `${currentHours}:${currentMinutes}`;
       const todayDateStr = now.toISOString().split('T')[0];
 
-      // Check morning notification
       if (
         notificationPreferences.morningEnabled &&
         currentTimeStr === notificationPreferences.morningTime
@@ -62,7 +82,6 @@ const MainAppContent: React.FC = () => {
         }
       }
 
-      // Check evening notification
       if (
         notificationPreferences.eveningEnabled &&
         currentTimeStr === notificationPreferences.eveningTime
@@ -76,29 +95,83 @@ const MainAppContent: React.FC = () => {
       }
     };
 
-    // Run check immediately and every 45 seconds
     checkSchedule();
     const interval = setInterval(checkSchedule, 45000);
     return () => clearInterval(interval);
-  }, [notificationPreferences]);
+  }, [notificationPreferences, currentUser]);
 
-  // Guard: Never display Onboarding screen until persistent storage has hydrated
-  if (!isStorageReady) {
+  // 1. Wait for Firebase Auth initialization
+  if (!authReady) {
+    return <CyberLoadingScreen label="Initializing Secure Session..." />;
+  }
+
+  // 2. Unauthenticated users see the cyber Login / Registration screen
+  if (!currentUser) {
+    return <AuthScreen />;
+  }
+
+  // 3. Local-to-Cloud Migration Error / Retry Guard (preserves local data until verified)
+  if (migrationState.status === 'error') {
     return (
-      <div className="fixed inset-0 bg-[#070b12] flex flex-col items-center justify-center text-[#edf5ff] z-50">
-        <div className="w-16 h-16 rounded-2xl bg-[#0c1320] border border-[#35d9ff]/30 flex items-center justify-center text-[#35d9ff] shadow-[0_0_24px_rgba(53,217,255,0.2)] mb-4">
-          <CyberLogo size="md" />
-        </div>
-        <div className="flex items-center space-x-2">
-          <span className="w-1.5 h-1.5 rounded-full bg-[#35d9ff] animate-ping" />
-          <span className="font-mono text-xs tracking-widest uppercase text-[#91a2b8]">
-            Restoring System State...
-          </span>
+      <div className="min-h-screen bg-[#070b12] text-[#edf5ff] flex items-center justify-center p-5">
+        <div className="w-full max-w-md bg-[#0c1320] border border-[#fb923c]/40 rounded-3xl p-6 space-y-4 shadow-2xl">
+          <div className="flex items-center space-x-3">
+            <div className="w-11 h-11 rounded-2xl bg-[#fb923c]/15 border border-[#fb923c]/40 flex items-center justify-center text-[#fb923c]">
+              <span className="material-symbols-outlined text-[24px]">cloud_sync</span>
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-[#edf5ff]">Cloud Migration Paused</h2>
+              <p className="font-mono text-[11px] text-[#91a2b8]">
+                Local device records are intact &amp; protected
+              </p>
+            </div>
+          </div>
+
+          <p className="text-xs text-[#91a2b8] leading-relaxed">
+            We could not verify uploading your existing local records to your cloud account. Nothing has been deleted. Please check your connection and retry.
+          </p>
+
+          {migrationState.error && (
+            <div className="bg-[#090f19] border border-[#202c3d]/60 rounded-xl p-3 text-[11px] font-mono text-[#ffb4c1] break-words">
+              {migrationState.error}
+            </div>
+          )}
+
+          <div className="flex space-x-2.5 pt-1">
+            <button
+              type="button"
+              onClick={() => logout()}
+              className="flex-1 py-2.5 rounded-xl bg-[#162338] text-[#91a2b8] hover:text-[#edf5ff] font-mono text-xs font-semibold transition-colors"
+            >
+              Sign Out
+            </button>
+            <button
+              type="button"
+              onClick={() => retryMigration()}
+              className="flex-1 py-2.5 rounded-xl bg-[#35d9ff] text-[#003641] font-mono text-xs font-bold hover:bg-[#b5edff] transition-all active:scale-95"
+            >
+              Retry Migration
+            </button>
+          </div>
         </div>
       </div>
     );
   }
 
+  // 4. Wait for initial Cloud Firestore hydration & migration check before rendering dashboard or onboarding
+  if (!isCloudHydrated) {
+    return (
+      <CyberLoadingScreen
+        label={
+          migrationState.status === 'checking'
+            ? 'Checking & Syncing Cloud Vault...'
+            : 'Hydrating Personal Cloud Data...'
+        }
+      />
+    );
+  }
+
+  // 5. Onboarding for brand new accounts with no completed setup
   if (!preferences.onboardingCompleted) {
     return <OnboardingFlow />;
   }
@@ -158,8 +231,10 @@ const MainAppContent: React.FC = () => {
 
 export default function App() {
   return (
-    <AppProvider>
-      <MainAppContent />
-    </AppProvider>
+    <ErrorBoundary>
+      <AppProvider>
+        <MainAppContent />
+      </AppProvider>
+    </ErrorBoundary>
   );
 }

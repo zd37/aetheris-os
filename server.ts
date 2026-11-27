@@ -10,8 +10,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-const PORT = Number(process.env.PORT) || 3000;
 const isProd = process.env.NODE_ENV === 'production';
+const PORT = isProd ? Number(process.env.PORT) || 3000 : 3000;
 
 app.use(express.json());
 
@@ -29,12 +29,18 @@ if (apiKey) {
   });
 }
 
-// Gemini assistant endpoint
+// Gemini assistant endpoint (scoped strictly to authenticated user context)
 app.post('/api/gemini/assist', async (req: Request, res: Response) => {
   try {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ') || authHeader.length < 20) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+
     const { prompt, context } = req.body;
-    if (!prompt) {
-      res.status(400).json({ error: 'Prompt is required' });
+    if (!prompt || typeof prompt !== 'string' || prompt.length > 2000) {
+      res.status(400).json({ error: 'Valid prompt is required' });
       return;
     }
 

@@ -1,4 +1,10 @@
-import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useMemo } from 'react';
+import {
+  User,
+  onAuthStateChanged,
+  signOut,
+  sendPasswordResetEmail,
+} from 'firebase/auth';
 import {
   UserPreferences,
   Student,
@@ -12,24 +18,65 @@ import {
   ProjectItem,
   AppDataBackup,
   ActiveTab,
-  AppSection,
   TransactionItem,
   NotificationPreferences,
+  CloudSyncStatus,
+  MigrationState,
 } from '../types';
 import {
-  loadFromLocalStorageWithMigration,
-  loadInitialFullState,
-  persistFullState,
-  requestPersistentStorage,
-  localSet,
-  localGet,
-  idbSet,
-  CANONICAL_STORAGE_KEY,
   DEFAULT_GYM_PLAN,
   DEFAULT_PREFERENCES,
 } from '../services/storageService';
+import { auth, testConnection } from '../lib/firebase';
+import {
+  ensureProfileAndMigrateLocalData,
+  subscribeToUserCloudData,
+  clearLocalUnscopedWorkingStorage,
+  cloudUpsertStudent,
+  cloudDeleteStudentCascade,
+  cloudReplaceAttendanceForDateStudents,
+  cloudDeleteAttendance,
+  cloudUpsertPayment,
+  cloudDeletePayment,
+  cloudUpsertSalah,
+  cloudUpsertGymRecord,
+  cloudUpsertWorkoutPlan,
+  cloudUpsertTask,
+  cloudDeleteTask,
+  cloudUpsertProject,
+  cloudDeleteProject,
+  cloudUpsertQuickNote,
+  cloudDeleteQuickNote,
+  cloudUpsertShoppingItem,
+  cloudDeleteShoppingItem,
+  cloudUpsertTransaction,
+  cloudDeleteTransaction,
+  cloudUpsertSetting,
+  cloudClearAllUserData,
+  cloudImportFullBackup,
+} from '../services/firestoreSyncService';
+
+const DEFAULT_NOTIFICATION_PREFS: NotificationPreferences = {
+  enabled: true,
+  morningEnabled: true,
+  morningTime: '09:00',
+  eveningEnabled: true,
+  eveningTime: '20:00',
+  soundEnabled: true,
+};
 
 interface AppContextType {
+  // Authentication & Cloud Sync
+  currentUser: User | null;
+  authReady: boolean;
+  isCloudHydrated: boolean;
+  syncStatus: CloudSyncStatus;
+  syncError: string | null;
+  migrationState: MigrationState;
+  retryMigration: () => Promise<void>;
+  logout: () => Promise<void>;
+  sendPasswordResetForCurrentUser: () => Promise<void>;
+
   // Navigation & Screen
   activeTab: ActiveTab;
   setActiveTab: (tab: ActiveTab) => void;
@@ -73,7 +120,7 @@ interface AppContextType {
   // Gym
   gymGoal: number;
   setGymGoal: (days: number) => void;
-  gymLogs: Record<string, boolean>; // date -> completed
+  gymLogs: Record<string, boolean>;
   workoutPlans: GymWorkoutPlan[];
   activeWorkoutPlan: GymWorkoutPlan;
   setActiveWorkoutPlanId: (id: string) => void;
@@ -141,7 +188,6 @@ interface AppContextType {
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
-// Helper for local date string YYYY-MM-DD
 export function getLocalDateString(d: Date = new Date()): string {
   const year = d.getFullYear();
   const month = String(d.getMonth() + 1).padStart(2, '0');
@@ -150,7 +196,18 @@ export function getLocalDateString(d: Date = new Date()): string {
 }
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  // Navigation
+  // Authentication & Cloud Sync State
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [isCloudHydrated, setIsCloudHydrated] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>(() =>
+    typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'synced'
+  );
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [migrationState, setMigrationState] = useState<MigrationState>({ status: 'idle' });
+  const activeUnsubscribeRef = useRef<(() => void) | null>(null);
+
+  // Navigation & Modals
   const [activeTab, setActiveTab] = useState<ActiveTab>('home');
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [isGeminiModalOpen, setIsGeminiModalOpen] = useState(false);
@@ -162,93 +219,228 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isProductivityCalendarOpen, setIsProductivityCalendarOpen] = useState(false);
   const [selectedCalendarDate, setSelectedCalendarDate] = useState(() => getLocalDateString());
 
-  // Storage hydration readiness flag: Prevents empty state overwrite before storage is ready
-  const [isStorageReady, setIsStorageReady] = useState(false);
+  // User-Scoped Data States (Clean empty defaults until cloud hydration finishes)
+  const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFERENCES);
+  const [salahRecords, setSalahRecords] = useState<Record<string, SalahDayRecord>>({});
+  const [rawStudents, setRawStudents] = useState<Student[]>([]);
+  const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
+  const [payments, setPayments] = useState<TuitionPayment[]>([]);
+  const [gymGoal, setGymGoalState] = useState<number>(4);
+  const [gymLogs, setGymLogs] = useState<Record<string, boolean>>({});
+  const [workoutPlans, setWorkoutPlans] = useState<GymWorkoutPlan[]>([DEFAULT_GYM_PLAN]);
+  const [activeWorkoutPlanId, setActiveWorkoutPlanIdState] = useState<string>(DEFAULT_GYM_PLAN.id);
+  const [tasks, setTasks] = useState<TaskItem[]>([]);
+  const [notes, setNotes] = useState<QuickNote[]>([]);
+  const [shoppingList, setShoppingList] = useState<ShoppingItem[]>([]);
+  const [projects, setProjects] = useState<ProjectItem[]>([]);
+  const [transactions, setTransactions] = useState<TransactionItem[]>([]);
+  const [notificationPreferences, setNotificationPreferences] = useState<NotificationPreferences>(
+    DEFAULT_NOTIFICATION_PREFS
+  );
+  const [geminiSuggestionDismissedUntil, setGeminiSuggestionDismissedUntil] = useState<number | null>(null);
 
-  // Read initial fast state from localStorage with legacy migration
-  const initialLocal = loadFromLocalStorageWithMigration();
+  // Clear all in-memory user data when unauthenticated or logging out
+  const clearInMemoryUserState = () => {
+    setPreferences(DEFAULT_PREFERENCES);
+    setSalahRecords({});
+    setRawStudents([]);
+    setAttendance([]);
+    setPayments([]);
+    setGymGoalState(4);
+    setGymLogs({});
+    setWorkoutPlans([DEFAULT_GYM_PLAN]);
+    setActiveWorkoutPlanIdState(DEFAULT_GYM_PLAN.id);
+    setTasks([]);
+    setNotes([]);
+    setShoppingList([]);
+    setProjects([]);
+    setTransactions([]);
+    setNotificationPreferences(DEFAULT_NOTIFICATION_PREFS);
+    setGeminiSuggestionDismissedUntil(null);
+    setActiveTab('home');
+    setIsProfileModalOpen(false);
+    setIsGeminiModalOpen(false);
+    setIsCalendarModalOpen(false);
+    setSelectedStudentProfileId(null);
+    setIsNotesModalOpen(false);
+    setIsBuyModalOpen(false);
+    setIsProductivityCalendarOpen(false);
+    setIsCloudHydrated(false);
+    setSyncError(null);
+  };
 
-  // Core Data States
-  const [preferences, setPreferences] = useState<UserPreferences>(() => {
-    return initialLocal.preferences || DEFAULT_PREFERENCES;
-  });
-
-  const [salahRecords, setSalahRecords] = useState<Record<string, SalahDayRecord>>(() => {
-    if (initialLocal.salahRecords && Object.keys(initialLocal.salahRecords).length > 0) {
-      return initialLocal.salahRecords;
-    }
-    const today = getLocalDateString();
-    return {
-      [today]: { date: today, fajr: false, dhuhr: false, asr: false, maghrib: false, isha: false },
+  // Online / Offline connectivity tracker
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleOnline = () => setSyncStatus(prev => (prev === 'offline' ? 'synced' : prev));
+    const handleOffline = () => setSyncStatus('offline');
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
     };
-  });
+  }, []);
 
-  const [students, setStudents] = useState<Student[]>(() => {
-    return initialLocal.students || [];
-  });
+  // Test Firestore connection at startup
+  useEffect(() => {
+    testConnection();
+  }, []);
 
-  const [attendance, setAttendance] = useState<AttendanceRecord[]>(() => {
-    return initialLocal.attendance || [];
-  });
+  // Helper to run migration & attach real-time cloud listeners for an authenticated user
+  const startCloudSessionForUser = async (user: User) => {
+    // Tear down any previous user's listeners first
+    if (activeUnsubscribeRef.current) {
+      activeUnsubscribeRef.current();
+      activeUnsubscribeRef.current = null;
+    }
 
-  const [payments, setPayments] = useState<TuitionPayment[]>(() => {
-    return initialLocal.payments || [];
-  });
+    setIsCloudHydrated(false);
+    setSyncError(null);
+    setMigrationState({ status: 'checking' });
 
-  const [gymGoal, setGymGoal] = useState<number>(() => {
-    return initialLocal.gymGoal ?? initialLocal.preferences?.weeklyGymTarget ?? 4;
-  });
+    const migrationResult = await ensureProfileAndMigrateLocalData(user);
 
-  const [gymLogs, setGymLogs] = useState<Record<string, boolean>>(() => {
-    return initialLocal.gymLogs || {};
-  });
+    if (!migrationResult.verified) {
+      // Do NOT proceed to clear local data or overwrite state if migration failed
+      setMigrationState({
+        status: 'error',
+        error: migrationResult.error || 'Could not verify cloud backup. Local data is safely preserved.',
+      });
+      return;
+    }
 
-  const [workoutPlans, setWorkoutPlans] = useState<GymWorkoutPlan[]>(() => {
-    return initialLocal.workoutPlans || [DEFAULT_GYM_PLAN];
-  });
+    setMigrationState({
+      status: 'completed',
+      migratedCount: migrationResult.migratedCount,
+      lastVerifiedAt: new Date().toISOString(),
+    });
 
-  const [activeWorkoutPlanId, setActiveWorkoutPlanId] = useState<string>(() => {
-    return initialLocal.activeWorkoutPlanId || DEFAULT_GYM_PLAN.id;
-  });
+    // Attach real-time Firestore listeners ONLY for authenticated UID
+    const unsub = subscribeToUserCloudData(user, {
+      onStudents: items => setRawStudents(items),
+      onAttendance: items => setAttendance(items),
+      onPayments: items => setPayments(items),
+      onGymLogs: logs => setGymLogs(logs),
+      onWorkoutPlans: plans => setWorkoutPlans(plans),
+      onTasks: items => setTasks(items),
+      onProjects: items => setProjects(items),
+      onNotes: items => setNotes(items),
+      onShoppingList: items => setShoppingList(items),
+      onTransactions: items => setTransactions(items),
+      onSalahRecords: records => setSalahRecords(records),
+      onPreferences: prefs => setPreferences(prefs),
+      onNotificationPreferences: notif => setNotificationPreferences(notif),
+      onGymConfig: cfg => {
+        setGymGoalState(cfg.gymGoal);
+        setActiveWorkoutPlanIdState(cfg.activeWorkoutPlanId);
+      },
+      onAiState: dismissedUntil => setGeminiSuggestionDismissedUntil(dismissedUntil),
+      onInitialHydrationComplete: () => {
+        setIsCloudHydrated(true);
+      },
+      onSyncStatusChange: status => setSyncStatus(status),
+      onSyncError: msg => setSyncError(msg),
+    });
 
-  const [tasks, setTasks] = useState<TaskItem[]>(() => {
-    return initialLocal.tasks || [];
-  });
+    activeUnsubscribeRef.current = unsub;
+  };
 
-  const [notes, setNotes] = useState<QuickNote[]>(() => {
-    return initialLocal.notes || [];
-  });
+  // Auth State Observer
+  useEffect(() => {
+    let active = true;
+    const unsubAuth = onAuthStateChanged(auth, async user => {
+      if (!active) return;
 
-  const [shoppingList, setShoppingList] = useState<ShoppingItem[]>(() => {
-    return initialLocal.shoppingList || [];
-  });
-
-  const [projects, setProjects] = useState<ProjectItem[]>(() => {
-    return initialLocal.projects || [];
-  });
-
-  const [transactions, setTransactions] = useState<TransactionItem[]>(() => {
-    return initialLocal.transactions || [];
-  });
-
-  const [notificationPreferences, setNotificationPreferences] = useState<NotificationPreferences>(() => {
-    return (
-      initialLocal.notificationPreferences || {
-        enabled: true,
-        morningEnabled: true,
-        morningTime: '09:00',
-        eveningEnabled: true,
-        eveningTime: '20:00',
-        soundEnabled: true,
+      if (activeUnsubscribeRef.current) {
+        activeUnsubscribeRef.current();
+        activeUnsubscribeRef.current = null;
       }
-    );
-  });
 
-  // Persistent Gemini Assistant suggestion dismissal (for the day or at least 4 hours)
-  const [geminiSuggestionDismissedUntil, setGeminiSuggestionDismissedUntil] = useState<number | null>(() => {
-    return localGet<number | null>(`${CANONICAL_STORAGE_KEY}_ai_dismissed_until`, null);
-  });
+      if (!user) {
+        setCurrentUser(null);
+        clearInMemoryUserState();
+        setMigrationState({ status: 'idle' });
+        setAuthReady(true);
+        return;
+      }
 
+      clearInMemoryUserState();
+      setCurrentUser(user);
+      setAuthReady(true);
+      await startCloudSessionForUser(user);
+    });
+
+    return () => {
+      active = false;
+      unsubAuth();
+      if (activeUnsubscribeRef.current) {
+        activeUnsubscribeRef.current();
+        activeUnsubscribeRef.current = null;
+      }
+    };
+  }, []);
+
+  const retryMigration = async () => {
+    if (!currentUser) return;
+    await startCloudSessionForUser(currentUser);
+  };
+
+  const logout = async () => {
+    if (activeUnsubscribeRef.current) {
+      activeUnsubscribeRef.current();
+      activeUnsubscribeRef.current = null;
+    }
+    clearInMemoryUserState();
+    clearLocalUnscopedWorkingStorage();
+    await signOut(auth);
+  };
+
+  const sendPasswordResetForCurrentUser = async () => {
+    if (!currentUser?.email) {
+      throw new Error('No email address associated with this account.');
+    }
+    await sendPasswordResetEmail(auth, currentUser.email);
+  };
+
+  // Derived Students with live payment & attendance stats (prevents feedback write loops)
+  const students = useMemo<Student[]>(() => {
+    const now = new Date();
+    const currentMonthStr = now.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+    const yearMonthPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+
+    return rawStudents.map(student => {
+      const studentPayments = payments.filter(
+        p => p.studentId === student.id && (p.month === currentMonthStr || p.paymentDate.startsWith(yearMonthPrefix))
+      );
+      const totalPaid = studentPayments.reduce((acc, p) => acc + p.amount, 0);
+      const dueAmount = Math.max(0, student.monthlyFee - totalPaid);
+
+      let paymentStatus: 'Paid' | 'Pending' | 'Partial' = 'Pending';
+      if (dueAmount === 0 && totalPaid > 0) {
+        paymentStatus = 'Paid';
+      } else if (totalPaid > 0 && dueAmount > 0) {
+        paymentStatus = 'Partial';
+      }
+
+      const studentAttendance = attendance.filter(a => a.studentId === student.id);
+      const completedSessions = studentAttendance.filter(a => a.status === 'completed').length;
+      const rescheduledCount = studentAttendance.filter(a => a.status === 'rescheduled').length;
+      const missedCount = studentAttendance.filter(a => a.status === 'missed').length;
+      const totalHeld = completedSessions + missedCount;
+      const attendanceRate = totalHeld > 0 ? Math.round((completedSessions / totalHeld) * 100) : 100;
+
+      return {
+        ...student,
+        dueAmount,
+        paymentStatus,
+        rescheduledCount,
+        attendanceRate,
+      };
+    });
+  }, [rawStudents, payments, attendance]);
+
+  // Gemini Suggestion Dismissal
   const isGeminiSuggestionDismissed = Boolean(
     geminiSuggestionDismissedUntil && Date.now() < geminiSuggestionDismissedUntil
   );
@@ -260,219 +452,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const until = Math.max(hoursFromNow, endOfDay);
 
     setGeminiSuggestionDismissedUntil(until);
-    localSet(`${CANONICAL_STORAGE_KEY}_ai_dismissed_until`, until);
-    idbSet('gemini_dismissed_until', until);
+    if (currentUser) {
+      cloudUpsertSetting(currentUser.uid, 'aiState', { geminiSuggestionDismissedUntil: until }).catch(
+        err => console.error(err)
+      );
+    }
   };
-
-  // Reference to hold current state for emergency flush on iOS freeze/hide
-  const stateRef = useRef({
-    preferences,
-    salahRecords,
-    students,
-    attendance,
-    payments,
-    gymGoal,
-    gymLogs,
-    workoutPlans,
-    activeWorkoutPlanId,
-    tasks,
-    notes,
-    shoppingList,
-    projects,
-    transactions,
-    notificationPreferences,
-    geminiSuggestionDismissedUntil,
-  });
-
-  useEffect(() => {
-    stateRef.current = {
-      preferences,
-      salahRecords,
-      students,
-      attendance,
-      payments,
-      gymGoal,
-      gymLogs,
-      workoutPlans,
-      activeWorkoutPlanId,
-      tasks,
-      notes,
-      shoppingList,
-      projects,
-      transactions,
-      notificationPreferences,
-      geminiSuggestionDismissedUntil,
-    };
-  }, [
-    preferences,
-    salahRecords,
-    students,
-    attendance,
-    payments,
-    gymGoal,
-    gymLogs,
-    workoutPlans,
-    activeWorkoutPlanId,
-    tasks,
-    notes,
-    shoppingList,
-    projects,
-    transactions,
-    notificationPreferences,
-    geminiSuggestionDismissedUntil,
-  ]);
-
-  // Phase 1: Full dual-engine hydration & persistent storage request on startup
-  useEffect(() => {
-    let isCancelled = false;
-
-    // Request non-volatile persistence on modern mobile browsers (iOS PWA / Chrome)
-    requestPersistentStorage();
-
-    // Reconcile IndexedDB + localStorage to prevent any data loss
-    loadInitialFullState()
-      .then(reconciled => {
-        if (isCancelled) return;
-
-        // Apply reconciled authoritative data to state
-        if (reconciled.preferences) setPreferences(reconciled.preferences);
-        if (reconciled.salahRecords) setSalahRecords(reconciled.salahRecords);
-        if (reconciled.students) setStudents(reconciled.students);
-        if (reconciled.attendance) setAttendance(reconciled.attendance);
-        if (reconciled.payments) setPayments(reconciled.payments);
-        if (reconciled.gymGoal !== undefined) setGymGoal(reconciled.gymGoal);
-        if (reconciled.gymLogs) setGymLogs(reconciled.gymLogs);
-        if (reconciled.workoutPlans) setWorkoutPlans(reconciled.workoutPlans);
-        if (reconciled.activeWorkoutPlanId) setActiveWorkoutPlanId(reconciled.activeWorkoutPlanId);
-        if (reconciled.tasks) setTasks(reconciled.tasks);
-        if (reconciled.notes) setNotes(reconciled.notes);
-        if (reconciled.shoppingList) setShoppingList(reconciled.shoppingList);
-        if (reconciled.projects) setProjects(reconciled.projects);
-        if (reconciled.transactions) setTransactions(reconciled.transactions);
-        if (reconciled.notificationPreferences) {
-          setNotificationPreferences(reconciled.notificationPreferences);
-        }
-        if (reconciled.geminiSuggestionDismissedUntil !== undefined) {
-          setGeminiSuggestionDismissedUntil(reconciled.geminiSuggestionDismissedUntil);
-        }
-
-        setIsStorageReady(true);
-      })
-      .catch(err => {
-        console.error('[Aetheris Storage] Startup hydration failed, continuing with local state:', err);
-        if (!isCancelled) setIsStorageReady(true);
-      });
-
-    return () => {
-      isCancelled = true;
-    };
-  }, []);
-
-  // Phase 2: Automatic persistence on every state update (only after storage is ready)
-  useEffect(() => {
-    if (!isStorageReady) return;
-
-    persistFullState({
-      preferences,
-      salahRecords,
-      students,
-      attendance,
-      payments,
-      gymGoal,
-      gymLogs,
-      workoutPlans,
-      activeWorkoutPlanId,
-      tasks,
-      notes,
-      shoppingList,
-      projects,
-      transactions,
-      notificationPreferences,
-      geminiSuggestionDismissedUntil,
-    });
-  }, [
-    isStorageReady,
-    preferences,
-    salahRecords,
-    students,
-    attendance,
-    payments,
-    gymGoal,
-    gymLogs,
-    workoutPlans,
-    activeWorkoutPlanId,
-    tasks,
-    notes,
-    shoppingList,
-    projects,
-    transactions,
-    notificationPreferences,
-    geminiSuggestionDismissedUntil,
-  ]);
-
-  // Phase 3: Mobile PWA lifecycle flush on visibilitychange, pagehide, and beforeunload
-  useEffect(() => {
-    const flushData = () => {
-      if (!isStorageReady) return;
-      persistFullState(stateRef.current);
-    };
-
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'hidden') {
-        flushData();
-      }
-    };
-
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    window.addEventListener('pagehide', flushData);
-    window.addEventListener('beforeunload', flushData);
-
-    return () => {
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.removeEventListener('pagehide', flushData);
-      window.removeEventListener('beforeunload', flushData);
-    };
-  }, [isStorageReady]);
-
-  // Recalculate student payment status and dueAmount dynamically when payments or students change
-  useEffect(() => {
-    const now = new Date();
-    const currentMonthStr = now.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
-    const yearMonthPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-
-    setStudents(prevStudents =>
-      prevStudents.map(student => {
-        const studentPayments = payments.filter(
-          p => p.studentId === student.id && (p.month === currentMonthStr || p.paymentDate.startsWith(yearMonthPrefix))
-        );
-        const totalPaid = studentPayments.reduce((acc, p) => acc + p.amount, 0);
-        const dueAmount = Math.max(0, student.monthlyFee - totalPaid);
-
-        let paymentStatus: 'Paid' | 'Pending' | 'Partial' = 'Pending';
-        if (dueAmount === 0 && totalPaid > 0) {
-          paymentStatus = 'Paid';
-        } else if (totalPaid > 0 && dueAmount > 0) {
-          paymentStatus = 'Partial';
-        }
-
-        // Attendance stats
-        const studentAttendance = attendance.filter(a => a.studentId === student.id);
-        const completedSessions = studentAttendance.filter(a => a.status === 'completed').length;
-        const rescheduledCount = studentAttendance.filter(a => a.status === 'rescheduled').length;
-        const missedCount = studentAttendance.filter(a => a.status === 'missed').length;
-        const totalHeld = completedSessions + missedCount;
-        const attendanceRate = totalHeld > 0 ? Math.round((completedSessions / totalHeld) * 100) : 100;
-
-        return {
-          ...student,
-          dueAmount,
-          paymentStatus,
-          rescheduledCount,
-          attendanceRate,
-        };
-      })
-    );
-  }, [payments, attendance]);
 
   // Salah methods
   const getTodaySalah = (): SalahDayRecord => {
@@ -492,34 +477,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const togglePrayer = (prayer: 'fajr' | 'dhuhr' | 'asr' | 'maghrib' | 'isha', dateStr?: string) => {
     const targetDate = dateStr || getLocalDateString();
-    setSalahRecords(prev => {
-      const current = prev[targetDate] || {
-        date: targetDate,
-        fajr: false,
-        dhuhr: false,
-        asr: false,
-        maghrib: false,
-        isha: false,
-      };
-      return {
-        ...prev,
-        [targetDate]: {
-          ...current,
-          [prayer]: !current[prayer],
-        },
-      };
-    });
+    const now = new Date().toISOString();
+    const current = salahRecords[targetDate] || {
+      date: targetDate,
+      fajr: false,
+      dhuhr: false,
+      asr: false,
+      maghrib: false,
+      isha: false,
+      createdAt: now,
+    };
+    const updated: SalahDayRecord = {
+      ...current,
+      [prayer]: !current[prayer],
+      createdAt: current.createdAt || now,
+      updatedAt: now,
+    };
+    setSalahRecords(prev => ({ ...prev, [targetDate]: updated }));
+    if (currentUser) {
+      cloudUpsertSalah(currentUser.uid, updated).catch(err => console.error(err));
+    }
   };
 
   // Tuition methods
   const addStudent = (studentData: Omit<Student, 'id' | 'initials' | 'dueAmount' | 'paymentStatus'>) => {
-    const initials = studentData.name
-      .split(' ')
-      .map(part => part[0])
-      .filter(Boolean)
-      .join('')
-      .substring(0, 2)
-      .toUpperCase() || 'ST';
+    const initials =
+      studentData.name
+        .split(' ')
+        .map(part => part[0])
+        .filter(Boolean)
+        .join('')
+        .substring(0, 2)
+        .toUpperCase() || 'ST';
+    const now = new Date().toISOString();
 
     const newStudent: Student = {
       ...studentData,
@@ -530,146 +520,243 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       attendanceRate: 100,
       rescheduledCount: 0,
       monthlyTarget: studentData.monthlyTarget || 16,
+      createdAt: now,
+      updatedAt: now,
     };
-    setStudents(prev => [...prev, newStudent]);
+    setRawStudents(prev => [...prev, newStudent]);
+    if (currentUser) {
+      cloudUpsertStudent(currentUser.uid, newStudent).catch(err => console.error(err));
+    }
   };
 
   const updateStudent = (id: string, updates: Partial<Student>) => {
-    setStudents(prev =>
-      prev.map(s => {
-        if (s.id !== id) return s;
-        const updated = { ...s, ...updates };
-        if (updates.name) {
-          updated.initials = updates.name
-            .split(' ')
-            .map(part => part[0])
-            .filter(Boolean)
-            .join('')
-            .substring(0, 2)
-            .toUpperCase() || s.initials;
-        }
-        return updated;
-      })
-    );
+    const existing = rawStudents.find(s => s.id === id);
+    if (!existing) return;
+    const now = new Date().toISOString();
+    const updated: Student = {
+      ...existing,
+      ...updates,
+      createdAt: existing.createdAt || now,
+      updatedAt: now,
+    };
+    if (updates.name) {
+      updated.initials =
+        updates.name
+          .split(' ')
+          .map(part => part[0])
+          .filter(Boolean)
+          .join('')
+          .substring(0, 2)
+          .toUpperCase() || existing.initials;
+    }
+    setRawStudents(prev => prev.map(s => (s.id === id ? updated : s)));
+    if (currentUser) {
+      cloudUpsertStudent(currentUser.uid, updated).catch(err => console.error(err));
+    }
   };
 
   const deleteStudent = (id: string) => {
-    setStudents(prev => prev.filter(s => s.id !== id));
+    const attIds = attendance.filter(a => a.studentId === id).map(a => a.id);
+    const payIds = payments.filter(p => p.studentId === id).map(p => p.id);
+
+    setRawStudents(prev => prev.filter(s => s.id !== id));
     setAttendance(prev => prev.filter(a => a.studentId !== id));
     setPayments(prev => prev.filter(p => p.studentId !== id));
+
+    if (currentUser) {
+      cloudDeleteStudentCascade(currentUser.uid, id, attIds, payIds).catch(err => console.error(err));
+    }
   };
 
-  // Shared attendance single source of truth
   const recordAttendance = (
     date: string,
     studentIds: string[],
     status: 'completed' | 'missed' | 'rescheduled' = 'completed'
   ) => {
-    setAttendance(prev => {
-      // Remove any existing records for this date and these students first to avoid duplicates
-      const filtered = prev.filter(a => !(a.date === date && studentIds.includes(a.studentId)));
-      const newRecords: AttendanceRecord[] = studentIds.map(studentId => ({
-        id: `att-${Date.now()}-${studentId}`,
-        date,
-        studentId,
-        status,
-        topic: 'Regular lesson',
-      }));
-      return [...filtered, ...newRecords];
-    });
+    const now = new Date().toISOString();
+    const removeIds = attendance
+      .filter(a => a.date === date && studentIds.includes(a.studentId))
+      .map(a => a.id);
+    const newRecords: AttendanceRecord[] = studentIds.map((studentId, idx) => ({
+      id: `att-${Date.now()}-${idx}-${studentId}`,
+      date,
+      studentId,
+      status,
+      topic: 'Regular lesson',
+      createdAt: now,
+      updatedAt: now,
+    }));
+
+    setAttendance(prev => [
+      ...prev.filter(a => !(a.date === date && studentIds.includes(a.studentId))),
+      ...newRecords,
+    ]);
+
+    if (currentUser) {
+      cloudReplaceAttendanceForDateStudents(currentUser.uid, removeIds, newRecords).catch(err =>
+        console.error(err)
+      );
+    }
   };
 
   const removeAttendanceForDateStudent = (date: string, studentId: string) => {
+    const toRemove = attendance.filter(a => a.date === date && a.studentId === studentId);
     setAttendance(prev => prev.filter(a => !(a.date === date && a.studentId === studentId)));
+    if (currentUser) {
+      toRemove.forEach(rec => {
+        cloudDeleteAttendance(currentUser.uid, rec.id).catch(err => console.error(err));
+      });
+    }
   };
 
-  // Shared tuition payments single source of truth
   const addPayment = (paymentData: Omit<TuitionPayment, 'id'>) => {
+    const now = new Date().toISOString();
     const newPayment: TuitionPayment = {
       ...paymentData,
       id: `p-${Date.now()}`,
+      createdAt: now,
+      updatedAt: now,
     };
     setPayments(prev => [newPayment, ...prev]);
+    if (currentUser) {
+      cloudUpsertPayment(currentUser.uid, newPayment).catch(err => console.error(err));
+    }
   };
 
   const deletePayment = (id: string) => {
     setPayments(prev => prev.filter(p => p.id !== id));
+    if (currentUser) {
+      cloudDeletePayment(currentUser.uid, id).catch(err => console.error(err));
+    }
   };
 
   // Gym methods
-  const activeWorkoutPlan = workoutPlans.find(p => p.id === activeWorkoutPlanId) || workoutPlans[0];
+  const activeWorkoutPlan =
+    workoutPlans.find(p => p.id === activeWorkoutPlanId) || workoutPlans[0] || DEFAULT_GYM_PLAN;
+
+  const setGymGoal = (days: number) => {
+    setGymGoalState(days);
+    if (currentUser) {
+      cloudUpsertSetting(currentUser.uid, 'gymConfig', {
+        gymGoal: days,
+        activeWorkoutPlanId,
+      }).catch(err => console.error(err));
+    }
+  };
+
+  const setActiveWorkoutPlanId = (id: string) => {
+    setActiveWorkoutPlanIdState(id);
+    if (currentUser) {
+      cloudUpsertSetting(currentUser.uid, 'gymConfig', {
+        gymGoal,
+        activeWorkoutPlanId: id,
+      }).catch(err => console.error(err));
+    }
+  };
 
   const toggleExercise = (exerciseId: string) => {
+    const now = new Date().toISOString();
+    let updatedPlan: GymWorkoutPlan | null = null;
     setWorkoutPlans(prev =>
       prev.map(plan => {
         if (plan.id === activeWorkoutPlan.id) {
-          return {
+          updatedPlan = {
             ...plan,
             exercises: plan.exercises.map(ex =>
               ex.id === exerciseId ? { ...ex, completed: !ex.completed } : ex
             ),
+            createdAt: plan.createdAt || now,
+            updatedAt: now,
           };
+          return updatedPlan;
         }
         return plan;
       })
     );
+    if (currentUser && updatedPlan) {
+      cloudUpsertWorkoutPlan(currentUser.uid, updatedPlan).catch(err => console.error(err));
+    }
   };
 
   const recordTodayWorkout = () => {
     const today = getLocalDateString();
-    setGymLogs(prev => ({
-      ...prev,
-      [today]: !prev[today],
-    }));
+    const nextVal = !gymLogs[today];
+    setGymLogs(prev => ({ ...prev, [today]: nextVal }));
+    if (currentUser) {
+      cloudUpsertGymRecord(currentUser.uid, today, nextVal).catch(err => console.error(err));
+    }
   };
 
   const toggleGymDayLog = (dateStr: string) => {
-    setGymLogs(prev => ({
-      ...prev,
-      [dateStr]: !prev[dateStr],
-    }));
+    const nextVal = !gymLogs[dateStr];
+    setGymLogs(prev => ({ ...prev, [dateStr]: nextVal }));
+    if (currentUser) {
+      cloudUpsertGymRecord(currentUser.uid, dateStr, nextVal).catch(err => console.error(err));
+    }
   };
 
   // Task methods
   const addTask = (taskData: Omit<TaskItem, 'id'>) => {
+    const now = new Date().toISOString();
     const newTask: TaskItem = {
       ...taskData,
-      id: `t-${Date.now()}`,
+      id: `t-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      createdAt: now,
+      updatedAt: now,
     };
     setTasks(prev => [newTask, ...prev]);
+    if (currentUser) {
+      cloudUpsertTask(currentUser.uid, newTask).catch(err => console.error(err));
+    }
   };
 
   const toggleTask = (id: string) => {
-    setTasks(prev =>
-      prev.map(t => {
-        if (t.id === id) {
-          const completed = !t.completed;
-          return {
-            ...t,
-            completed,
-            completedAt: completed ? new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : undefined,
-          };
-        }
-        return t;
-      })
-    );
+    const existing = tasks.find(t => t.id === id);
+    if (!existing) return;
+    const now = new Date().toISOString();
+    const completed = !existing.completed;
+    const updated: TaskItem = {
+      ...existing,
+      completed,
+      completedAt: completed
+        ? new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        : undefined,
+      createdAt: existing.createdAt || now,
+      updatedAt: now,
+    };
+    setTasks(prev => prev.map(t => (t.id === id ? updated : t)));
+    if (currentUser) {
+      cloudUpsertTask(currentUser.uid, updated).catch(err => console.error(err));
+    }
   };
 
   const deleteTask = (id: string) => {
     setTasks(prev => prev.filter(t => t.id !== id));
+    if (currentUser) {
+      cloudDeleteTask(currentUser.uid, id).catch(err => console.error(err));
+    }
   };
 
   const restoreTask = (task: TaskItem) => {
+    const now = new Date().toISOString();
+    const withTimestamps: TaskItem = {
+      ...task,
+      createdAt: task.createdAt || now,
+      updatedAt: now,
+    };
     setTasks(prev => {
       if (prev.some(t => t.id === task.id)) return prev;
-      return [task, ...prev];
+      return [withTimestamps, ...prev];
     });
+    if (currentUser) {
+      cloudUpsertTask(currentUser.uid, withTimestamps).catch(err => console.error(err));
+    }
   };
 
   const carryForwardTask = (taskId: string) => {
     const original = tasks.find(t => t.id === taskId);
     if (!original) return;
-
+    const now = new Date().toISOString();
     const todayStr = getLocalDateString();
     const carriedTask: TaskItem = {
       ...original,
@@ -679,216 +766,314 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       completed: false,
       completedAt: undefined,
       carriedFromId: original.id,
+      createdAt: now,
+      updatedAt: now,
     };
-
     setTasks(prev => [carriedTask, ...prev]);
+    if (currentUser) {
+      cloudUpsertTask(currentUser.uid, carriedTask).catch(err => console.error(err));
+    }
   };
 
   const editTask = (id: string, updates: Partial<TaskItem>) => {
-    setTasks(prev => prev.map(t => (t.id === id ? { ...t, ...updates } : t)));
+    const existing = tasks.find(t => t.id === id);
+    if (!existing) return;
+    const now = new Date().toISOString();
+    const updated: TaskItem = {
+      ...existing,
+      ...updates,
+      createdAt: existing.createdAt || now,
+      updatedAt: now,
+    };
+    setTasks(prev => prev.map(t => (t.id === id ? updated : t)));
+    if (currentUser) {
+      cloudUpsertTask(currentUser.uid, updated).catch(err => console.error(err));
+    }
   };
 
-  // Transaction methods (Manual Money Management)
+  // Transaction methods
   const addTransaction = (txData: Omit<TransactionItem, 'id' | 'createdAt'>) => {
+    const now = new Date().toISOString();
     const newTx: TransactionItem = {
       ...txData,
       id: `tx-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-      createdAt: new Date().toISOString(),
+      createdAt: now,
+      updatedAt: now,
     };
     setTransactions(prev => [newTx, ...prev]);
+    if (currentUser) {
+      cloudUpsertTransaction(currentUser.uid, newTx).catch(err => console.error(err));
+    }
   };
 
   const updateTransaction = (id: string, updates: Partial<TransactionItem>) => {
-    setTransactions(prev => prev.map(tx => (tx.id === id ? { ...tx, ...updates } : tx)));
+    const existing = transactions.find(tx => tx.id === id);
+    if (!existing) return;
+    const now = new Date().toISOString();
+    const updated: TransactionItem = {
+      ...existing,
+      ...updates,
+      createdAt: existing.createdAt || now,
+      updatedAt: now,
+    };
+    setTransactions(prev => prev.map(tx => (tx.id === id ? updated : tx)));
+    if (currentUser) {
+      cloudUpsertTransaction(currentUser.uid, updated).catch(err => console.error(err));
+    }
   };
 
   const deleteTransaction = (id: string) => {
     setTransactions(prev => prev.filter(tx => tx.id !== id));
+    if (currentUser) {
+      cloudDeleteTransaction(currentUser.uid, id).catch(err => console.error(err));
+    }
   };
 
-  // Notification Preferences methods
+  // Notification Preferences
   const updateNotificationPreferences = (prefs: Partial<NotificationPreferences>) => {
-    setNotificationPreferences(prev => {
-      const updated = { ...prev, ...prefs };
-      localSet(`${CANONICAL_STORAGE_KEY}_notifications`, updated);
-      idbSet('root_state', {
-        ...stateRef.current,
-        notificationPreferences: updated,
-      });
-      return updated;
-    });
+    const updated = { ...notificationPreferences, ...prefs };
+    setNotificationPreferences(updated);
+    if (currentUser) {
+      cloudUpsertSetting(currentUser.uid, 'notifications', updated).catch(err => console.error(err));
+    }
   };
 
   // Notes methods
   const addNote = (content: string, tags: string[] = ['#Note']) => {
+    const now = new Date().toISOString();
     const newNote: QuickNote = {
       id: `n-${Date.now()}`,
       content,
       tags,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+      createdAt: now,
+      updatedAt: now,
     };
     setNotes(prev => [newNote, ...prev]);
+    if (currentUser) {
+      cloudUpsertQuickNote(currentUser.uid, newNote).catch(err => console.error(err));
+    }
   };
 
   const editNote = (id: string, content: string, tags?: string[]) => {
-    setNotes(prev =>
-      prev.map(n =>
-        n.id === id
-          ? {
-              ...n,
-              content,
-              tags: tags || n.tags,
-              updatedAt: new Date().toISOString(),
-            }
-          : n
-      )
-    );
+    const existing = notes.find(n => n.id === id);
+    if (!existing) return;
+    const updated: QuickNote = {
+      ...existing,
+      content,
+      tags: tags || existing.tags,
+      updatedAt: new Date().toISOString(),
+    };
+    setNotes(prev => prev.map(n => (n.id === id ? updated : n)));
+    if (currentUser) {
+      cloudUpsertQuickNote(currentUser.uid, updated).catch(err => console.error(err));
+    }
   };
 
   const deleteNote = (id: string) => {
     setNotes(prev => prev.filter(n => n.id !== id));
+    if (currentUser) {
+      cloudDeleteQuickNote(currentUser.uid, id).catch(err => console.error(err));
+    }
   };
 
   // Shopping methods
   const addShoppingItem = (title: string, price: number, note: string = '') => {
+    const now = new Date().toISOString();
     const newItem: ShoppingItem = {
       id: `b-${Date.now()}`,
       title,
       price,
       note,
       completed: false,
-      createdAt: getLocalDateString(),
+      createdAt: now,
+      updatedAt: now,
     };
     setShoppingList(prev => [newItem, ...prev]);
+    if (currentUser) {
+      cloudUpsertShoppingItem(currentUser.uid, newItem).catch(err => console.error(err));
+    }
   };
 
   const toggleShoppingItem = (id: string) => {
-    setShoppingList(prev =>
-      prev.map(item => (item.id === id ? { ...item, completed: !item.completed } : item))
-    );
+    const existing = shoppingList.find(item => item.id === id);
+    if (!existing) return;
+    const now = new Date().toISOString();
+    const updated: ShoppingItem = {
+      ...existing,
+      completed: !existing.completed,
+      createdAt: existing.createdAt || now,
+      updatedAt: now,
+    };
+    setShoppingList(prev => prev.map(item => (item.id === id ? updated : item)));
+    if (currentUser) {
+      cloudUpsertShoppingItem(currentUser.uid, updated).catch(err => console.error(err));
+    }
   };
 
   const deleteShoppingItem = (id: string) => {
     setShoppingList(prev => prev.filter(item => item.id !== id));
+    if (currentUser) {
+      cloudDeleteShoppingItem(currentUser.uid, id).catch(err => console.error(err));
+    }
   };
 
   // Projects methods
   const addProject = (projectData: Omit<ProjectItem, 'id' | 'progress'>) => {
+    const now = new Date().toISOString();
     const newProject: ProjectItem = {
       ...projectData,
       id: `pr-${Date.now()}`,
       progress: 0,
+      createdAt: now,
+      updatedAt: now,
     };
     setProjects(prev => [newProject, ...prev]);
+    if (currentUser) {
+      cloudUpsertProject(currentUser.uid, newProject).catch(err => console.error(err));
+    }
   };
 
   const updateProject = (id: string, updates: Partial<ProjectItem>) => {
-    setProjects(prev =>
-      prev.map(p => {
-        if (p.id === id) {
-          const updated = { ...p, ...updates };
-          if (updated.milestones && updated.milestones.length > 0) {
-            const completedCount = updated.milestones.filter(m => m.completed).length;
-            updated.progress = Math.round((completedCount / updated.milestones.length) * 100);
-          }
-          return updated;
-        }
-        return p;
-      })
-    );
+    const existing = projects.find(p => p.id === id);
+    if (!existing) return;
+    const now = new Date().toISOString();
+    const updated: ProjectItem = {
+      ...existing,
+      ...updates,
+      createdAt: existing.createdAt || now,
+      updatedAt: now,
+    };
+    if (updated.milestones && updated.milestones.length > 0) {
+      const completedCount = updated.milestones.filter(m => m.completed).length;
+      updated.progress = Math.round((completedCount / updated.milestones.length) * 100);
+    }
+    setProjects(prev => prev.map(p => (p.id === id ? updated : p)));
+    if (currentUser) {
+      cloudUpsertProject(currentUser.uid, updated).catch(err => console.error(err));
+    }
   };
 
   const deleteProject = (id: string) => {
     setProjects(prev => prev.filter(p => p.id !== id));
+    if (currentUser) {
+      cloudDeleteProject(currentUser.uid, id).catch(err => console.error(err));
+    }
   };
 
   const toggleMilestone = (projectId: string, milestoneId: string) => {
-    setProjects(prev =>
-      prev.map(project => {
-        if (project.id === projectId) {
-          const milestones = project.milestones.map(m =>
-            m.id === milestoneId ? { ...m, completed: !m.completed } : m
-          );
-          const completedCount = milestones.filter(m => m.completed).length;
-          const progress = Math.round((completedCount / milestones.length) * 100);
-          return {
-            ...project,
-            milestones,
-            progress,
-            status: progress === 100 ? 'Completed' : project.status === 'Completed' ? 'In Progress' : project.status,
-          };
-        }
-        return project;
-      })
+    const existing = projects.find(p => p.id === projectId);
+    if (!existing) return;
+    const now = new Date().toISOString();
+    const milestones = existing.milestones.map(m =>
+      m.id === milestoneId ? { ...m, completed: !m.completed } : m
     );
+    const completedCount = milestones.filter(m => m.completed).length;
+    const progress = milestones.length > 0 ? Math.round((completedCount / milestones.length) * 100) : 0;
+    const updated: ProjectItem = {
+      ...existing,
+      milestones,
+      progress,
+      status:
+        progress === 100
+          ? 'Completed'
+          : existing.status === 'Completed'
+          ? 'In Progress'
+          : existing.status,
+      createdAt: existing.createdAt || now,
+      updatedAt: now,
+    };
+    setProjects(prev => prev.map(p => (p.id === projectId ? updated : p)));
+    if (currentUser) {
+      cloudUpsertProject(currentUser.uid, updated).catch(err => console.error(err));
+    }
   };
 
   const addMilestone = (projectId: string, title: string) => {
-    setProjects(prev =>
-      prev.map(project => {
-        if (project.id === projectId) {
-          const milestones = [...project.milestones, { id: `m-${Date.now()}`, title, completed: false }];
-          const completedCount = milestones.filter(m => m.completed).length;
-          const progress = Math.round((completedCount / milestones.length) * 100);
-          return {
-            ...project,
-            milestones,
-            progress,
-          };
-        }
-        return project;
-      })
-    );
+    const existing = projects.find(p => p.id === projectId);
+    if (!existing) return;
+    const now = new Date().toISOString();
+    const milestones = [...existing.milestones, { id: `m-${Date.now()}`, title, completed: false }];
+    const completedCount = milestones.filter(m => m.completed).length;
+    const progress = Math.round((completedCount / milestones.length) * 100);
+    const updated: ProjectItem = {
+      ...existing,
+      milestones,
+      progress,
+      createdAt: existing.createdAt || now,
+      updatedAt: now,
+    };
+    setProjects(prev => prev.map(p => (p.id === projectId ? updated : p)));
+    if (currentUser) {
+      cloudUpsertProject(currentUser.uid, updated).catch(err => console.error(err));
+    }
   };
 
   // Preferences & Onboarding
   const completeOnboarding = (prefs: Partial<UserPreferences>) => {
-    setPreferences(prev => {
-      const updated: UserPreferences = {
-        ...prev,
-        ...prefs,
-        onboardingCompleted: true,
-      };
-      // Immediately write to both stores to ensure zero latency loss
-      localSet(`${CANONICAL_STORAGE_KEY}_prefs`, updated);
-      idbSet('root_state', {
-        ...stateRef.current,
-        preferences: updated,
-      });
-      return updated;
-    });
+    const updated: UserPreferences = {
+      ...preferences,
+      ...prefs,
+      onboardingCompleted: true,
+    };
+    setPreferences(updated);
+    if (prefs.weeklyGymTarget) {
+      setGymGoalState(prefs.weeklyGymTarget);
+    }
+    if (currentUser) {
+      cloudUpsertSetting(currentUser.uid, 'preferences', updated).catch(err => console.error(err));
+      if (prefs.weeklyGymTarget) {
+        cloudUpsertSetting(currentUser.uid, 'gymConfig', {
+          gymGoal: prefs.weeklyGymTarget,
+          activeWorkoutPlanId,
+        }).catch(err => console.error(err));
+      }
+    }
   };
 
   const updatePreferences = (prefs: Partial<UserPreferences>) => {
-    setPreferences(prev => {
-      const updated: UserPreferences = { ...prev, ...prefs };
-      localSet(`${CANONICAL_STORAGE_KEY}_prefs`, updated);
-      idbSet('root_state', {
-        ...stateRef.current,
-        preferences: updated,
-      });
-      return updated;
-    });
+    const updated: UserPreferences = { ...preferences, ...prefs };
+    setPreferences(updated);
+    if (prefs.weeklyGymTarget !== undefined) {
+      setGymGoalState(prefs.weeklyGymTarget);
+    }
+    if (currentUser) {
+      cloudUpsertSetting(currentUser.uid, 'preferences', updated).catch(err => console.error(err));
+      if (prefs.weeklyGymTarget !== undefined) {
+        cloudUpsertSetting(currentUser.uid, 'gymConfig', {
+          gymGoal: prefs.weeklyGymTarget,
+          activeWorkoutPlanId,
+        }).catch(err => console.error(err));
+      }
+    }
   };
 
   const resetOnboarding = () => {
-    setPreferences(prev => {
-      const updated: UserPreferences = { ...prev, onboardingCompleted: false };
-      localSet(`${CANONICAL_STORAGE_KEY}_prefs`, updated);
-      idbSet('root_state', {
-        ...stateRef.current,
-        preferences: updated,
-      });
-      return updated;
-    });
+    const updated: UserPreferences = { ...preferences, onboardingCompleted: false };
+    setPreferences(updated);
+    if (currentUser) {
+      cloudUpsertSetting(currentUser.uid, 'preferences', updated).catch(err => console.error(err));
+    }
   };
 
-  // Gemini Copilot integration (with offline/resilient fallback)
+  // Gemini Copilot integration strictly scoped to authenticated user's cloud records
   const askGemini = async (prompt: string): Promise<{ reply: string; source?: string }> => {
+    if (!currentUser) {
+      return {
+        reply: 'Please sign in to your Aetheris OS account so Gemini can advise using your personal cloud records.',
+        source: 'auth-guard',
+      };
+    }
+
     const context = {
-      user: preferences.name,
-      tasks: tasks.map(t => ({ title: t.title, completed: t.completed, priority: t.priority, category: t.category, dueTime: t.dueTime })),
+      user: preferences.name || currentUser.displayName || 'Explorer',
+      uid: currentUser.uid,
+      tasks: tasks.map(t => ({
+        title: t.title,
+        completed: t.completed,
+        priority: t.priority,
+        category: t.category,
+        dueTime: t.dueTime,
+      })),
       students: students.map(s => ({
         name: s.name,
         grade: s.gradeOrClass,
@@ -911,9 +1096,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     try {
+      const idToken = await currentUser.getIdToken();
       const res = await fetch('/api/gemini/assist', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
         body: JSON.stringify({ prompt, context }),
       });
       if (!res.ok) {
@@ -930,7 +1119,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // Backup & Restore
+  // Backup & Restore (Cloud-synced + JSON portability)
   const exportBackup = (): AppDataBackup => {
     return {
       version: 2,
@@ -954,40 +1143,74 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const importBackup = (backup: AppDataBackup): boolean => {
     try {
       if (!backup) return false;
+
+      // Preserve existing createdAt timestamps for any matching document IDs
+      const studentCreatedMap = new Map(rawStudents.map(s => [s.id, s.createdAt]));
+      const attCreatedMap = new Map(attendance.map(a => [a.id, a.createdAt]));
+      const payCreatedMap = new Map(payments.map(p => [p.id, p.createdAt]));
+      const taskCreatedMap = new Map(tasks.map(t => [t.id, t.createdAt]));
+      const projCreatedMap = new Map(projects.map(p => [p.id, p.createdAt]));
+      const txCreatedMap = new Map(transactions.map(tx => [tx.id, tx.createdAt]));
+
+      const normalizedStudents = backup.students?.map(s => ({
+        ...s,
+        createdAt: s.createdAt || studentCreatedMap.get(s.id),
+      }));
+      const normalizedAtt = backup.attendance?.map(a => ({
+        ...a,
+        createdAt: a.createdAt || attCreatedMap.get(a.id),
+      }));
+      const normalizedPay = backup.payments?.map(p => ({
+        ...p,
+        createdAt: p.createdAt || payCreatedMap.get(p.id),
+      }));
+      const normalizedTasks = backup.tasks?.map(t => ({
+        ...t,
+        createdAt: t.createdAt || taskCreatedMap.get(t.id),
+      }));
+      const normalizedProjects = backup.projects?.map(p => ({
+        ...p,
+        createdAt: p.createdAt || projCreatedMap.get(p.id),
+      }));
+      const normalizedTx = backup.transactions?.map(tx => ({
+        ...tx,
+        createdAt: tx.createdAt || txCreatedMap.get(tx.id) || new Date().toISOString(),
+      }));
+
       if (backup.preferences) setPreferences(backup.preferences);
-      if (backup.students) setStudents(backup.students);
-      if (backup.attendance) setAttendance(backup.attendance);
-      if (backup.payments) setPayments(backup.payments);
+      if (normalizedStudents) setRawStudents(normalizedStudents);
+      if (normalizedAtt) setAttendance(normalizedAtt);
+      if (normalizedPay) setPayments(normalizedPay);
       if (backup.salah) setSalahRecords(backup.salah);
       if (backup.gymPlans) setWorkoutPlans(backup.gymPlans);
       if (backup.gymLog) setGymLogs(backup.gymLog);
-      if (backup.tasks) setTasks(backup.tasks);
+      if (normalizedTasks) setTasks(normalizedTasks);
       if (backup.notes) setNotes(backup.notes);
       if (backup.shopping) setShoppingList(backup.shopping);
-      if (backup.projects) setProjects(backup.projects);
-      if (backup.transactions) setTransactions(backup.transactions);
+      if (normalizedProjects) setProjects(normalizedProjects);
+      if (normalizedTx) setTransactions(normalizedTx);
       if (backup.notifications) setNotificationPreferences(backup.notifications);
 
-      persistFullState({
-        preferences: backup.preferences || preferences,
-        students: backup.students || students,
-        attendance: backup.attendance || attendance,
-        payments: backup.payments || payments,
-        salahRecords: backup.salah || salahRecords,
-        gymGoal: backup.preferences?.weeklyGymTarget || gymGoal,
-        gymLogs: backup.gymLog || gymLogs,
-        workoutPlans: backup.gymPlans || workoutPlans,
-        activeWorkoutPlanId: backup.gymPlans?.[0]?.id || activeWorkoutPlanId,
-        tasks: backup.tasks || tasks,
-        notes: backup.notes || notes,
-        shoppingList: backup.shopping || shoppingList,
-        projects: backup.projects || projects,
-        transactions: backup.transactions || transactions,
-        notificationPreferences: backup.notifications || notificationPreferences,
-      });
+      if (currentUser) {
+        cloudImportFullBackup(currentUser.uid, {
+          preferences: backup.preferences,
+          students: normalizedStudents,
+          attendance: normalizedAtt,
+          payments: normalizedPay,
+          salah: backup.salah,
+          gymPlans: backup.gymPlans,
+          gymLog: backup.gymLog,
+          tasks: normalizedTasks,
+          notes: backup.notes,
+          shopping: backup.shopping,
+          projects: normalizedProjects,
+          transactions: normalizedTx,
+          notifications: backup.notifications,
+        }).catch(err => console.error('[Aetheris Import] Cloud upload error:', err));
+      }
 
       return true;
-    } catch (e) {
+    } catch {
       return false;
     }
   };
@@ -995,7 +1218,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const resetAllData = () => {
     const emptyPrefs = { ...DEFAULT_PREFERENCES, onboardingCompleted: false };
     setPreferences(emptyPrefs);
-    setStudents([]);
+    setRawStudents([]);
     setAttendance([]);
     setPayments([]);
     setTasks([]);
@@ -1003,34 +1226,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setShoppingList([]);
     setProjects([]);
     setTransactions([]);
-    setGymGoal(4);
+    setSalahRecords({});
+    setGymGoalState(4);
     setGymLogs({});
     setWorkoutPlans([DEFAULT_GYM_PLAN]);
-    setActiveWorkoutPlanId(DEFAULT_GYM_PLAN.id);
+    setActiveWorkoutPlanIdState(DEFAULT_GYM_PLAN.id);
 
-    try {
-      localStorage.removeItem(`${CANONICAL_STORAGE_KEY}_students`);
-      localStorage.removeItem(`${CANONICAL_STORAGE_KEY}_attendance`);
-      localStorage.removeItem(`${CANONICAL_STORAGE_KEY}_payments`);
-      localStorage.removeItem(`${CANONICAL_STORAGE_KEY}_tasks`);
-      localStorage.removeItem(`${CANONICAL_STORAGE_KEY}_notes`);
-      localStorage.removeItem(`${CANONICAL_STORAGE_KEY}_shopping`);
-      localStorage.removeItem(`${CANONICAL_STORAGE_KEY}_projects`);
-      localStorage.removeItem(`${CANONICAL_STORAGE_KEY}_transactions`);
-      localStorage.removeItem(`${CANONICAL_STORAGE_KEY}_notifications`);
-      localStorage.removeItem(`${CANONICAL_STORAGE_KEY}_gym_logs`);
-      localStorage.removeItem(`${CANONICAL_STORAGE_KEY}_gym_goal`);
-      localStorage.removeItem(`${CANONICAL_STORAGE_KEY}_workout_plans`);
-      localStorage.removeItem(`${CANONICAL_STORAGE_KEY}_active_workout_plan_id`);
-      localStorage.removeItem(`${CANONICAL_STORAGE_KEY}_prefs`);
-      localStorage.removeItem(`${CANONICAL_STORAGE_KEY}_salah`);
-      idbSet('root_state', null);
-    } catch (e) {}
+    clearLocalUnscopedWorkingStorage();
+    if (currentUser) {
+      cloudClearAllUserData(currentUser.uid)
+        .then(() => cloudUpsertSetting(currentUser.uid, 'preferences', emptyPrefs))
+        .catch(err => console.error('[Aetheris Reset] Cloud reset failed:', err));
+    }
   };
+
+  const isStorageReady = authReady && (!currentUser || isCloudHydrated);
 
   return (
     <AppContext.Provider
       value={{
+        currentUser,
+        authReady,
+        isCloudHydrated,
+        syncStatus,
+        syncError,
+        migrationState,
+        retryMigration,
+        logout,
+        sendPasswordResetForCurrentUser,
+
         activeTab,
         setActiveTab,
         isProfileModalOpen,

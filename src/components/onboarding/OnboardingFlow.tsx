@@ -54,7 +54,7 @@ const AVAILABLE_MODULES: ModuleOption[] = [
 ];
 
 export const OnboardingFlow: React.FC = () => {
-  const { completeOnboarding, addStudent } = useApp();
+  const { completeOnboarding, addStudent, currentUser, preferences } = useApp();
 
   // Load saved draft if user previously left mid-setup
   const [currentStep, setCurrentStep] = useState<number>(() => {
@@ -71,9 +71,12 @@ export const OnboardingFlow: React.FC = () => {
   const [userName, setUserName] = useState<string>(() => {
     try {
       const draft = localStorage.getItem(ONBOARDING_STORAGE_KEY);
-      if (draft) return JSON.parse(draft).userName || '';
+      if (draft) {
+        const name = JSON.parse(draft).userName;
+        if (name) return name;
+      }
     } catch (e) {}
-    return '';
+    return preferences.name || currentUser?.displayName || '';
   });
 
   const [selectedModules, setSelectedModules] = useState<AppSection[]>(() => {

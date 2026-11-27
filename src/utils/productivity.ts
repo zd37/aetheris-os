@@ -1,10 +1,11 @@
 import { TaskItem } from '../types';
 
 export type ProductivityStage =
-  | 'excellent'        // 100% complete (Green)
-  | 'good'             // 75% to <100% complete (Yellow)
-  | 'partial'          // 40% to <75% complete (Orange)
-  | 'needs_attention'  // >0% to <40% (or 0% with tasks) (Red)
+  | 'excellent'        // 80–100% complete (Dark Green)
+  | 'good'             // 60–79% complete (Light Green)
+  | 'moderate'         // 40–59% complete (Yellow)
+  | 'partial'          // 20–39% complete (Orange)
+  | 'needs_attention'  // 0–19% complete (Red)
   | 'neutral'          // No tasks / future date without completion judgment
   | 'future_scheduled'; // Future date with planned tasks
 
@@ -46,8 +47,13 @@ export function getEligibleTasksForDate(tasks: TaskItem[], dateStr: string, toda
 }
 
 /**
- * Calculates the exact productivity metrics and 4-stage color classification
- * for any given date based on actual saved tasks.
+ * Calculates the exact productivity metrics and 5-stage color classification
+ * for any given date based on actual saved tasks:
+ * - 80–100%: Dark Green
+ * - 60–79%: Light Green
+ * - 40–59%: Yellow
+ * - 20–39%: Orange
+ * - 0–19%: Red
  */
 export function calculateDayProductivity(
   tasks: TaskItem[],
@@ -108,30 +114,30 @@ export function calculateDayProductivity(
   // Completion calculation: (completed / total) * 100
   const percentage = Math.round((completed / totalEligible) * 100);
 
-  // Stage 1 — Excellent: Green (100% complete)
-  if (percentage === 100) {
+  // Stage 1 — 80–100%: Dark Green
+  if (percentage >= 80) {
     return {
       date: dateStr,
       totalEligible,
       completed,
-      percentage: 100,
+      percentage,
       stage: 'excellent',
       label: 'Excellent',
       isFuture: false,
       isToday,
       hasTasks: true,
-      badgeBg: 'bg-[#5cffb7]/15',
-      badgeText: 'text-[#5cffb7]',
-      badgeBorder: 'border-[#5cffb7]/40',
-      dotColor: 'bg-[#5cffb7]',
-      cellBg: 'bg-[#5cffb7]/10 hover:bg-[#5cffb7]/20',
-      cellBorder: 'border-[#5cffb7]/30',
-      textColor: 'text-[#5cffb7]',
+      badgeBg: 'bg-[#15803d]/25',
+      badgeText: 'text-[#4ade80]',
+      badgeBorder: 'border-[#16a34a]/50',
+      dotColor: 'bg-[#15803d]',
+      cellBg: 'bg-[#15803d]/30 hover:bg-[#15803d]/40',
+      cellBorder: 'border-[#16a34a]/55',
+      textColor: 'text-[#22c55e]',
     };
   }
 
-  // Stage 2 — Good: Yellow (75% to less than 100%)
-  if (percentage >= 75) {
+  // Stage 2 — 60–79%: Light Green
+  if (percentage >= 60) {
     return {
       date: dateStr,
       totalEligible,
@@ -139,6 +145,28 @@ export function calculateDayProductivity(
       percentage,
       stage: 'good',
       label: 'Good',
+      isFuture: false,
+      isToday,
+      hasTasks: true,
+      badgeBg: 'bg-[#86efac]/15',
+      badgeText: 'text-[#86efac]',
+      badgeBorder: 'border-[#86efac]/40',
+      dotColor: 'bg-[#86efac]',
+      cellBg: 'bg-[#86efac]/12 hover:bg-[#86efac]/22',
+      cellBorder: 'border-[#86efac]/35',
+      textColor: 'text-[#86efac]',
+    };
+  }
+
+  // Stage 3 — 40–59%: Yellow
+  if (percentage >= 40) {
+    return {
+      date: dateStr,
+      totalEligible,
+      completed,
+      percentage,
+      stage: 'moderate',
+      label: 'Moderate',
       isFuture: false,
       isToday,
       hasTasks: true,
@@ -152,8 +180,8 @@ export function calculateDayProductivity(
     };
   }
 
-  // Stage 3 — Partial: Orange (40% to less than 75%)
-  if (percentage >= 40) {
+  // Stage 4 — 20–39%: Orange
+  if (percentage >= 20) {
     return {
       date: dateStr,
       totalEligible,
@@ -174,7 +202,7 @@ export function calculateDayProductivity(
     };
   }
 
-  // Stage 4 — Needs Attention: Red (0% or >0% and <40%)
+  // Stage 5 — 0–19%: Red
   return {
     date: dateStr,
     totalEligible,

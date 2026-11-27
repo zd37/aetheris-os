@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { AppSection } from '../../types';
 import { motion, AnimatePresence } from 'motion/react';
 import { triggerHaptic } from '../../utils/haptics';
+import { sendEmailVerification } from 'firebase/auth';
 import {
   requestNotificationPermission,
   displaySystemNotification,
@@ -21,18 +22,37 @@ export const ProfileSettingsModal: React.FC = () => {
     resetAllData,
     notificationPreferences,
     updateNotificationPreferences,
+    currentUser,
+    syncStatus,
+    syncError,
+    logout,
+    sendPasswordResetForCurrentUser,
   } = useApp();
 
   const [nameInput, setNameInput] = useState(preferences.name);
   const [gymTarget, setGymTarget] = useState(preferences.weeklyGymTarget || 4);
   const [saveNotice, setSaveNotice] = useState('');
+  const [accountNotice, setAccountNotice] = useState('');
+  const [backupNotice, setBackupNotice] = useState('');
   const [showResetConfirm, setShowResetConfirm] = useState(false);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [testNotificationFeedback, setTestNotificationFeedback] = useState<string>('');
 
   // Active sections state
   const [enabledSections, setEnabledSections] = useState<AppSection[]>(
     preferences.enabledSections || ['home', 'tuition', 'gym', 'todo', 'money', 'projects']
   );
+
+  useEffect(() => {
+    if (isProfileModalOpen) {
+      setNameInput(preferences.name || currentUser?.displayName || '');
+      setGymTarget(preferences.weeklyGymTarget || 4);
+      setEnabledSections(
+        preferences.enabledSections || ['home', 'tuition', 'gym', 'todo', 'money', 'projects']
+      );
+      setAccountNotice('');
+    }
+  }, [isProfileModalOpen, preferences, currentUser]);
 
   if (!isProfileModalOpen) return null;
 
@@ -75,13 +95,16 @@ export const ProfileSettingsModal: React.FC = () => {
         const json = JSON.parse(event.target?.result as string);
         const success = importBackup(json);
         if (success) {
-          alert('Backup restored successfully!');
-          setIsProfileModalOpen(false);
+          setBackupNotice('Backup restored & syncing to your Cloud Vault.');
+          setTimeout(() => {
+            setBackupNotice('');
+            setIsProfileModalOpen(false);
+          }, 1500);
         } else {
-          alert('Invalid backup structure.');
+          setBackupNotice('Invalid backup structure.');
         }
-      } catch (err) {
-        alert('Failed to parse JSON backup.');
+      } catch {
+        setBackupNotice('Failed to parse JSON backup.');
       }
     };
     reader.readAsText(file);
@@ -126,8 +149,8 @@ export const ProfileSettingsModal: React.FC = () => {
               <span className="material-symbols-outlined text-[20px]">person</span>
             </div>
             <div>
-              <h3 className="text-base font-semibold text-[#edf5ff]">Profile &amp; Settings</h3>
-              <p className="font-mono text-xs text-[#91a2b8]">Aetheris OS • Cyber Telemetry</p>
+              <h3 className="text-base font-semibold text-[#edf5ff]">Account &amp; Settings</h3>
+              <p className="font-mono text-xs text-[#91a2b8]">Aetheris OS • Cloud Synced</p>
             </div>
           </div>
 
@@ -139,6 +162,117 @@ export const ProfileSettingsModal: React.FC = () => {
             <span className="material-symbols-outlined text-[18px]">close</span>
           </button>
         </div>
+
+        {/* Cloud Account Management Card */}
+        {currentUser && (
+          <div className="bg-[#090f19] p-4 rounded-2xl border border-[#202c3d]/40 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="font-mono text-xs text-[#35d9ff] uppercase font-semibold">
+                Cloud Account
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded-full font-mono text-[10px] border ${
+                  syncStatus === 'offline'
+                    ? 'bg-[#fb923c]/15 text-[#fb923c] border-[#fb923c]/40'
+                    : syncStatus === 'syncing'
+                    ? 'bg-[#35d9ff]/15 text-[#35d9ff] border-[#35d9ff]/40'
+                    : syncStatus === 'error'
+                    ? 'bg-[#ff5c78]/15 text-[#ff5c78] border-[#ff5c78]/40'
+                    : 'bg-[#5cffb7]/15 text-[#5cffb7] border-[#5cffb7]/40'
+                }`}
+              >
+                {syncStatus === 'offline'
+                  ? 'Offline (Queued)'
+                  : syncStatus === 'syncing'
+                  ? 'Syncing...'
+                  : syncStatus === 'error'
+                  ? 'Sync Warning'
+                  : 'Cloud Synced'}
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between bg-[#0c1320] p-3 rounded-xl border border-[#202c3d]/40">
+              <div className="min-w-0 pr-2">
+                <p className="text-xs font-semibold text-[#edf5ff] truncate">
+                  {currentUser.displayName || preferences.name || 'Aetheris User'}
+                </p>
+                <p className="font-mono text-[11px] text-[#91a2b8] truncate">
+                  {currentUser.email || 'Authenticated Session'}
+                </p>
+                <p className="font-mono text-[9px] text-[#91a2b8]/60 truncate mt-0.5">
+                  UID: {currentUser.uid}
+                </p>
+              </div>
+              {currentUser.emailVerified ? (
+                <span className="font-mono text-[10px] text-[#5cffb7] shrink-0">Verified</span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await sendEmailVerification(currentUser);
+                      setAccountNotice('Verification email sent. Check your inbox.');
+                    } catch {
+                      setAccountNotice('Could not send verification email right now.');
+                    }
+                  }}
+                  className="font-mono text-[10px] text-[#fb923c] hover:text-[#ffd29d] underline shrink-0"
+                >
+                  Verify Email
+                </button>
+              )}
+            </div>
+
+            {syncError && (
+              <p className="text-[11px] text-[#ffb4c1] font-mono bg-[#ff5c78]/10 border border-[#ff5c78]/30 rounded-lg p-2">
+                {syncError}
+              </p>
+            )}
+
+            {accountNotice && (
+              <p className="text-[11px] text-[#5cffb7] font-mono">{accountNotice}</p>
+            )}
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  triggerHaptic('light');
+                  try {
+                    await sendPasswordResetForCurrentUser();
+                    setAccountNotice(`Password reset link sent to ${currentUser.email}.`);
+                  } catch (err: any) {
+                    setAccountNotice(err?.message || 'Unable to send reset email.');
+                  }
+                }}
+                className="py-2 rounded-xl bg-[#0c1320] border border-[#202c3d] hover:border-[#35d9ff]/50 text-[#edf5ff] font-mono text-[11px] flex items-center justify-center space-x-1.5 transition-all"
+              >
+                <span className="material-symbols-outlined text-[15px] text-[#35d9ff]">
+                  lock_reset
+                </span>
+                <span>Reset Password</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isLoggingOut}
+                onClick={async () => {
+                  triggerHaptic('medium');
+                  setIsLoggingOut(true);
+                  try {
+                    await logout();
+                  } finally {
+                    setIsLoggingOut(false);
+                  }
+                }}
+                className="py-2 rounded-xl bg-[#ff5c78]/10 border border-[#ff5c78]/30 hover:bg-[#ff5c78]/20 text-[#ff5c78] font-mono text-[11px] font-semibold flex items-center justify-center space-x-1.5 transition-all disabled:opacity-50"
+              >
+                <span className="material-symbols-outlined text-[15px]">logout</span>
+                <span>{isLoggingOut ? 'Signing Out...' : 'Sign Out'}</span>
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Profile Settings Form */}
         <form onSubmit={handleSaveProfile} className="space-y-3.5 bg-[#090f19] p-4 rounded-2xl border border-[#202c3d]/40">
@@ -380,13 +514,13 @@ export const ProfileSettingsModal: React.FC = () => {
           )}
         </div>
 
-        {/* Data Reliability & Local Backup Tools */}
+        {/* Cloud Sync & JSON Backup Tools */}
         <div className="bg-[#090f19] p-4 rounded-2xl border border-[#202c3d]/40 space-y-3">
           <span className="font-mono text-xs text-[#35d9ff] uppercase font-semibold block">
-            Data Reliability &amp; Local Backup
+            Cloud Sync &amp; Portable Backup
           </span>
           <p className="text-xs text-[#91a2b8]">
-            All student profiles, tuition calendars, payments, workout logs, tasks, and projects are stored persistently in your device's local database.
+            Your student profiles, attendance, payments, workouts, tasks, finances, and projects are synced live to Cloud Firestore under your personal account with offline caching. You can also export or restore a JSON snapshot anytime.
           </p>
 
           <div className="grid grid-cols-2 gap-2">
@@ -410,6 +544,10 @@ export const ProfileSettingsModal: React.FC = () => {
               />
             </label>
           </div>
+
+          {backupNotice && (
+            <p className="text-[11px] font-mono text-[#5cffb7] text-center">{backupNotice}</p>
+          )}
         </div>
 
         {/* Destructive Actions & App Reset */}

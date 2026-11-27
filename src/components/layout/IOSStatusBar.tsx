@@ -15,6 +15,7 @@ export const IOSStatusBar: React.FC<IOSStatusBarProps> = ({ title }) => {
     setGeminiInitialPrompt,
     notes,
     shoppingList,
+    syncStatus,
   } = useApp();
 
   const openGeminiWithContext = () => {
@@ -34,6 +35,33 @@ export const IOSStatusBar: React.FC<IOSStatusBarProps> = ({ title }) => {
 
   const uncompletedShoppingCount = shoppingList.filter(s => !s.completed).length;
 
+  const syncIcon =
+    syncStatus === 'offline'
+      ? 'cloud_off'
+      : syncStatus === 'syncing'
+      ? 'cloud_sync'
+      : syncStatus === 'error'
+      ? 'cloud_alert'
+      : 'cloud_done';
+
+  const syncColor =
+    syncStatus === 'offline'
+      ? 'text-[#fb923c]'
+      : syncStatus === 'syncing'
+      ? 'text-[#35d9ff] animate-pulse'
+      : syncStatus === 'error'
+      ? 'text-[#ff5c78]'
+      : 'text-[#5cffb7]';
+
+  const syncTitle =
+    syncStatus === 'offline'
+      ? 'Offline — changes queued locally'
+      : syncStatus === 'syncing'
+      ? 'Syncing changes to Cloud Firestore...'
+      : syncStatus === 'error'
+      ? 'Cloud sync attention needed'
+      : 'Synced with Cloud Firestore';
+
   return (
     <header className="fixed top-0 w-full z-40 bg-[#070b12]/85 backdrop-blur-2xl shadow-[0_1px_16px_rgba(0,0,0,0.4)] border-b border-[#202c3d]/30">
       <div className="w-full pt-safe">
@@ -43,6 +71,15 @@ export const IOSStatusBar: React.FC<IOSStatusBarProps> = ({ title }) => {
             <h1 className="text-[22px] text-[#edf5ff] tracking-tight font-semibold">
               {title}
             </h1>
+            <button
+              type="button"
+              onClick={() => setIsProfileModalOpen(true)}
+              title={syncTitle}
+              aria-label={syncTitle}
+              className={`flex items-center justify-center w-6 h-6 rounded-full bg-[#0c1320]/80 border border-[#202c3d]/50 ${syncColor} transition-colors`}
+            >
+              <span className="material-symbols-outlined text-[14px]">{syncIcon}</span>
+            </button>
           </div>
 
           {/* Action Toolbar */}
